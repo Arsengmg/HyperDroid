@@ -1,5 +1,8 @@
 node_modules/
 dist/
+.env
+.env.local
+.env.*.local
 public/vendor/
 android/app/src/main/assets/vendor/
 android/app/src/main/assets/public/
@@ -10,8 +13,10 @@ android/app/build/
 tsconfig.tsbuildinfo
 android/local.properties
 android/keystore.properties
-android/*.jks
-android/*.keystore
+keystore.properties
+*.jks
+*.keystore
 *.apk
+*.aab
 .DS_Store
 Thumbs.db

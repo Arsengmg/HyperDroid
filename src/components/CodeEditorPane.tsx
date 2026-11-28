@@ -34,14 +34,6 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   const effectiveTab: EditorTab =
     project.codeMode === 'single-html' && (tab === 'css' || tab === 'js') ? 'html' : tab;
 
-  const currentDocValue = (() => {
-    if (effectiveTab === 'vars-json') return project.variablesJson;
-    if (project.codeMode === 'single-html') return project.singleHtml;
-    if (effectiveTab === 'html') return project.indexHtml;
-    if (effectiveTab === 'css') return project.styleCss;
-    return project.scriptJs;
-  })();
-
   useEffect(() => {
     if (effectiveTab === 'vars-ui') {
       viewRef.current?.destroy();
@@ -53,6 +45,15 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
 
     viewRef.current?.destroy();
 
+    const activeProj = selectActiveProject(useStudioStore.getState());
+    const initialDoc = (() => {
+      if (effectiveTab === 'vars-json') return activeProj.variablesJson;
+      if (activeProj.codeMode === 'single-html') return activeProj.singleHtml;
+      if (effectiveTab === 'html') return activeProj.indexHtml;
+      if (effectiveTab === 'css') return activeProj.styleCss;
+      return activeProj.scriptJs;
+    })();
+
     const langExt =
       effectiveTab === 'html'
         ? html()
@@ -63,7 +64,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
             : json();
 
     const startState = EditorState.create({
-      doc: currentDocValue,
+      doc: initialDoc,
       extensions: [
         basicSetup,
         oneDark,
@@ -97,7 +98,6 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       viewRef.current?.destroy();
       viewRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, project.codeMode, effectiveTab]);
 
   const variables = parseVariablesSchema(project.variablesJson);
@@ -108,8 +108,8 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       obj[key] = nextVal;
       updateActiveProject({ variablesJson: JSON.stringify(obj, null, 2) });
       reloadPreview();
-    } catch {
-      // Ignore invalid JSON while user is editing raw JSON tab
+    } catch (err) {
+      console.warn('[HyperDroid CodeEditor] JSON variabel belum valid:', err);
     }
   }
 

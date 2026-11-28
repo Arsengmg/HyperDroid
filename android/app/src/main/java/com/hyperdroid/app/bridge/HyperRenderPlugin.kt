@@ -2,13 +2,18 @@ package com.hyperdroid.app.bridge
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.util.Log
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
@@ -290,6 +295,102 @@ class HyperRenderPlugin : Plugin() {
             call.resolve(JSObject().apply { put("shared", true) })
         } catch (ex: Exception) {
             call.reject("Unable to launch share sheet: ${ex.message}")
+        }
+    }
+
+    @PluginMethod
+    fun saveImagePng(call: PluginCall) {
+        val rawB64 = call.getString("base64Data")?.trim() ?: return call.reject("Missing base64Data")
+        val cleanB64 = rawB64.replace(Regex("^data:image/png;base64,", RegexOption.IGNORE_CASE), "").trim()
+        if (cleanB64.isEmpty()) {
+            return call.reject("base64Data cannot be empty")
+        }
+        if (cleanB64.length > 45_000_000) {
+            return call.reject("PNG payload exceeds maximum safe size (45 MB)")
+        }
+
+        val rawFileName = (call.getString("fileName") ?: "HyperDroid_Frame.png").trim()
+        val sanitizedBase = Regex("[^A-Za-z0-9._-]").replace(rawFileName, "_").replace(Regex("^\\.+"), "")
+        val trimmedBase = (sanitizedBase.ifEmpty { "HyperDroid_Frame" }).take(100)
+        val safeName = if (trimmedBase.lowercase().endsWith(".png")) trimmedBase else "${trimmedBase.removeSuffix(".")}.png"
+
+        ioExecutor.execute {
+            try {
+                val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                val isPng = bytes.size >= 32 &&
+                    bytes[0] == 0x89.toByte() &&
+                    bytes[1] == 0x50.toByte() &&
+                    bytes[2] == 0x4E.toByte() &&
+                    bytes[3] == 0x47.toByte()
+                if (!isPng) {
+                    call.reject("Invalid PNG image payload")
+                    return@execute
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/HyperDroid")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: run {
+                            call.reject("MediaStore gagal membuat file PNG di Pictures/HyperDroid")
+                            return@execute
+                        }
+                    try {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } ?: run {
+                            resolver.delete(uri, null, null)
+                            call.reject("Gagal membuka stream output MediaStore untuk PNG")
+                            return@execute
+                        }
+                        val publish = ContentValues().apply {
+                            put(MediaStore.Images.Media.IS_PENDING, 0)
+                        }
+                        resolver.update(uri, publish, null, null)
+                        call.resolve(JSObject().apply {
+                            put("saved", true)
+                            put("contentUri", uri.toString())
+                            put("displayPath", "Pictures/HyperDroid/$safeName")
+                            put("byteSize", bytes.size)
+                        })
+                    } catch (writeEx: Exception) {
+                        try {
+                            resolver.delete(uri, null, null)
+                        } catch (cleanupEx: Exception) {
+                            Log.w("HyperDroidPlugin", "Failed cleaning pending MediaStore PNG row: ${cleanupEx.message}")
+                        }
+                        call.reject("Gagal menulis PNG ke MediaStore: ${writeEx.message}")
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "HyperDroid")
+                    val targetDir = if (publicDir.exists() || publicDir.mkdirs()) {
+                        publicDir
+                    } else {
+                        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "HyperDroid")
+                        if (!fallbackDir.exists()) fallbackDir.mkdirs()
+                        fallbackDir
+                    }
+                    val target = File(targetDir, safeName)
+                    target.writeBytes(bytes)
+                    MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("image/png"), null)
+                    call.resolve(JSObject().apply {
+                        put("saved", true)
+                        put("contentUri", Uri.fromFile(target).toString())
+                        put("displayPath", target.absolutePath)
+                        put("byteSize", bytes.size)
+                    })
+                }
+            } catch (ex: Exception) {
+                Log.e("HyperDroidPlugin", "saveImagePng failed: ${ex.message}", ex)
+                call.reject("Gagal menyimpan gambar PNG: ${ex.message}")
+            }
         }
     }
 

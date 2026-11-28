@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
+import { useAiStudioStore } from '../store/useAiStudioStore';
 import { buildExecutableHtml } from '../engine/aiCodeNormalizer';
 import { HYPER_SANDBOX_SCRIPT } from '../engine/hyperSandbox';
+import { capturePreviewFramePng } from '../services/frameSnapshot';
 import type { AspectRatioId, SandboxErrorPayload, SelectedElementInfo } from '../types/project';
-import { FullscreenIcon, SlidersIcon } from './Icons';
+import { CameraIcon, FullscreenIcon, SlidersIcon, SparklesIcon } from './Icons';
 
 const ASPECT_OPTIONS: AspectRatioId[] = ['9:16', '16:9', '21:9', '1:1'];
 
@@ -25,39 +27,83 @@ export const CanvasStage: React.FC = () => {
   const setSelectedClipId = useStudioStore((s) => s.setSelectedClipId);
   const updateActiveProject = useStudioStore((s) => s.updateActiveProject);
   const setInspectorSheetOpen = useStudioStore((s) => s.setInspectorSheetOpen);
+  const setStatusBanner = useStudioStore((s) => s.setStatusBanner);
+
+  const openAssistant = useAiStudioStore((s) => s.openAssistant);
+  const setPendingAutoFix = useAiStudioStore((s) => s.setPendingAutoFix);
+
+  const [capturingPng, setCapturingPng] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const bgVideoRef = useRef<HTMLVideoElement | null>(null);
+  const lastErrorDedupeRef = useRef<{ sig: string; at: number }>({ sig: '', at: 0 });
   const [expandedStage, setExpandedStage] = useState(false);
+
+  useEffect(() => {
+    lastErrorDedupeRef.current = { sig: '', at: 0 };
+  }, [project.id, previewRevision]);
 
   const bgVideoAlias = useMemo(
     () => project.mediaAliases.find((m) => m.kind === 'video-bg'),
     [project.mediaAliases]
   );
 
+  const {
+    id: projectId,
+    codeMode,
+    singleHtml,
+    indexHtml,
+    styleCss,
+    scriptJs,
+    transparentOverlay,
+    seed: projectSeed,
+    fps: projectFps,
+    durationSec: projectDurationSec,
+    mediaAliases
+  } = project;
+
   const srcDoc = useMemo(() => {
+    void previewRevision;
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    return buildExecutableHtml(project, HYPER_SANDBOX_SCRIPT, {
-      forNativeRender: false,
-      vendorOriginPrefix: `${origin}/vendor/`
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const baseProj = selectActiveProject(useStudioStore.getState());
+    return buildExecutableHtml(
+      {
+        ...baseProj,
+        id: projectId,
+        codeMode,
+        singleHtml,
+        indexHtml,
+        styleCss,
+        scriptJs,
+        transparentOverlay,
+        seed: projectSeed,
+        fps: projectFps,
+        durationSec: projectDurationSec,
+        mediaAliases
+      },
+      HYPER_SANDBOX_SCRIPT,
+      {
+        forNativeRender: false,
+        vendorOriginPrefix: `${origin}/vendor/`
+      }
+    );
   }, [
-    project.id,
-    project.codeMode,
-    project.singleHtml,
-    project.indexHtml,
-    project.styleCss,
-    project.scriptJs,
-    project.transparentOverlay,
-    project.seed,
-    project.fps,
-    project.mediaAliases,
+    projectId,
+    codeMode,
+    singleHtml,
+    indexHtml,
+    styleCss,
+    scriptJs,
+    transparentOverlay,
+    projectSeed,
+    projectFps,
+    projectDurationSec,
+    mediaAliases,
     previewRevision
   ]);
 
-  function syncIframeImmediate() {
+  const syncIframeImmediate = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     const st = useStudioStore.getState();
@@ -67,20 +113,31 @@ export const CanvasStage: React.FC = () => {
       {
         type: 'HYPER_SEEK',
         timeSec: st.currentTimeSec,
-        fps: project.fps,
-        seed: project.seed,
+        fps: active?.fps ?? 30,
+        seed: active?.seed ?? 1,
         resetSeed: false
       },
       '*'
     );
-  }
+  }, []);
 
   useEffect(() => {
     function onMsg(ev: MessageEvent) {
+      if (iframeRef.current && ev.source && ev.source !== iframeRef.current.contentWindow) return;
       const data = ev.data;
       if (!data || typeof data !== 'object') return;
       if (data.type === 'HYPER_ERROR') {
-        setSandboxError(data.payload as SandboxErrorPayload);
+        const payload = data.payload as SandboxErrorPayload | undefined;
+        if (!payload || typeof payload.message !== 'string') return;
+        const sig = `${payload.message}|${payload.line || 0}|${payload.column || 0}`;
+        const now = Date.now();
+        const curErr = useStudioStore.getState().sandboxError;
+        const curSig = curErr ? `${curErr.message}|${curErr.line || 0}|${curErr.column || 0}` : '';
+        if (sig === curSig || (sig === lastErrorDedupeRef.current.sig && now - lastErrorDedupeRef.current.at < 1500)) {
+          return;
+        }
+        lastErrorDedupeRef.current = { sig, at: now };
+        setSandboxError(payload);
       } else if (data.type === 'HYPER_SELECTION') {
         const sel = data.payload as SelectedElementInfo | null;
         setSelectedElement(sel);
@@ -93,14 +150,14 @@ export const CanvasStage: React.FC = () => {
     }
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [project.fps, project.seed, setSandboxError, setSelectedClipId, setSelectedElement]);
+  }, [setSandboxError, setSelectedClipId, setSelectedElement, syncIframeImmediate]);
 
   useEffect(() => {
     try {
       const vars = JSON.parse(project.variablesJson || '{}');
       iframeRef.current?.contentWindow?.postMessage({ type: 'HYPER_PATCH_VARS', vars }, '*');
-    } catch {
-      // Ignore malformed JSON while editing
+    } catch (err) {
+      console.warn('[HyperDroid Stage] Mengabaikan JSON variabel tidak valid sementara:', err);
     }
   }, [project.variablesJson]);
 
@@ -172,8 +229,8 @@ export const CanvasStage: React.FC = () => {
         await el.requestFullscreen();
         setExpandedStage(true);
         return;
-      } catch {
-        // Fallback inside mobile WebView
+      } catch (err) {
+        console.warn('[HyperDroid Stage] Fullscreen browser ditolak, beralih ke mode expand stage:', err);
       }
     }
     setExpandedStage((v) => !v);
@@ -205,21 +262,53 @@ export const CanvasStage: React.FC = () => {
           : { aspectRatio: '16 / 9', width: '100%', maxWidth: '580px' };
   })();
 
+  async function handleSnapshotPng() {
+    if (capturingPng) return;
+    setCapturingPng(true);
+    try {
+      const res = await capturePreviewFramePng(project, currentTimeSec);
+      setStatusBanner({
+        kind: 'pass',
+        text: `Frame PNG disimpan: ${res.savedPath} (${res.width}x${res.height})`
+      });
+    } catch (err) {
+      setStatusBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : String(err)
+      });
+    } finally {
+      setCapturingPng(false);
+    }
+  }
+
   return (
     <div ref={stageRef} className="stage-shell">
       {sandboxError && (
-        <div className="status-strip error" role="alert">
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            Error Kode{sandboxError.line > 0 ? ` (Baris ${sandboxError.line})` : ''}: {sandboxError.message}
+        <div className="ai-stage-error-pill" role="alert">
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+            Error{sandboxError.line > 0 ? ` (Baris ${sandboxError.line})` : ''}: {sandboxError.message}
           </span>
-          <button
-            type="button"
-            className="btn"
-            style={{ minHeight: '28px', flexShrink: 0 }}
-            onClick={() => setSandboxError(null)}
-          >
-            Tutup
-          </button>
+          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="ai-btn-yellow"
+              style={{ minHeight: '30px', padding: '0 10px', fontSize: '11px', borderRadius: '8px' }}
+              onClick={() => {
+                setPendingAutoFix(sandboxError);
+                openAssistant();
+              }}
+            >
+              Perbaiki pakai AI
+            </button>
+            <button
+              type="button"
+              className="btn"
+              style={{ minHeight: '30px', padding: '0 8px', fontSize: '11px' }}
+              onClick={() => setSandboxError(null)}
+            >
+              Tutup
+            </button>
+          </div>
         </div>
       )}
 
@@ -349,6 +438,28 @@ export const CanvasStage: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          <button
+            type="button"
+            className="ai-btn-yellow"
+            style={{ minHeight: '40px', padding: '0 10px', fontSize: '12px', borderRadius: '10px' }}
+            onClick={openAssistant}
+            aria-label="Buka Asisten AI Studio"
+          >
+            <SparklesIcon size={14} />
+            <span>AI</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-icon"
+            disabled={capturingPng}
+            onClick={() => void handleSnapshotPng()}
+            aria-label="Simpan frame sebagai gambar PNG"
+            title="Simpan Frame PNG"
+          >
+            <CameraIcon size={15} />
+          </button>
+
           <button
             type="button"
             className="btn"

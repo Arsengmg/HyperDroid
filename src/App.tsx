@@ -17,7 +17,11 @@ import { PresetsExportScreen } from './components/PresetsExportScreen';
 import { PromptGeneratorModal } from './components/PromptGeneratorModal';
 import { WifiPushModal } from './components/WifiPushModal';
 import { LintModal } from './components/LintModal';
+import { AiCreateModal } from './components/AiCreateModal';
+import { AiAssistantSheet } from './components/AiAssistantSheet';
+import { AiSettingsSheet } from './components/AiSettingsSheet';
 import { AudioIcon, CodeIcon, PresetsIcon, TimelineIcon } from './components/Icons';
+import { useAiStudioStore } from './store/useAiStudioStore';
 
 const NAV_TABS = [
   {
@@ -47,7 +51,6 @@ const NAV_TABS = [
 ];
 
 export const App: React.FC = () => {
-  const activeProject = useStudioStore(selectActiveProject);
   const activeScreen = useStudioStore((s) => s.activeScreen);
   const statusBanner = useStudioStore((s) => s.statusBanner);
 
@@ -79,13 +82,14 @@ export const App: React.FC = () => {
     });
 
     void subscribeWifiProjectReceived((payload) => {
+      const currentActive = selectActiveProject(useStudioStore.getState());
       const raw =
         payload.codeMode === 'single-html'
           ? payload.singleHtml || ''
           : `${payload.indexHtml || ''}`;
       const analyzed = extractAiResponseCode(raw);
       importProject({
-        ...activeProject,
+        ...currentActive,
         id: `proj-${crypto.randomUUID().slice(0, 8)}`,
         name: payload.name || 'Proyek Wi-Fi',
         updatedAt: Date.now(),
@@ -110,12 +114,23 @@ export const App: React.FC = () => {
       unsubTelemetry?.();
       unsubWifi?.();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [importProject, setCapabilities, setTelemetry]);
 
-  // Keyboard shortcuts: Space (play/pause), Cmd/Ctrl+Z (undo), Cmd/Ctrl+Shift+Z (redo)
+  // Keyboard shortcuts: Escape closes active AI sheet, Space (play/pause), Cmd/Ctrl+Z (undo), Cmd/Ctrl+Shift+Z (redo)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      const ai = useAiStudioStore.getState();
+      const aiModalOpen = ai.createModalOpen || ai.assistantOpen || ai.settingsOpen;
+      if (aiModalOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (ai.settingsOpen) ai.closeSettings();
+          else if (ai.assistantOpen) ai.closeAssistant();
+          else if (ai.createModalOpen) ai.closeCreateModal();
+        }
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       const isEditingText =
         target &&
@@ -204,6 +219,9 @@ export const App: React.FC = () => {
       <PromptGeneratorModal />
       <WifiPushModal />
       <LintModal />
+      <AiCreateModal />
+      <AiAssistantSheet />
+      <AiSettingsSheet />
     </div>
   );
 };

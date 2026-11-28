@@ -37,6 +37,10 @@ export interface HyperRenderPluginInterface {
     uri?: string;
   }>;
   shareVideoUri(options: { uri: string; title?: string }): Promise<{ shared: boolean }>;
+  saveImagePng(options: {
+    base64Data: string;
+    fileName: string;
+  }): Promise<{ saved: boolean; contentUri: string; displayPath: string; byteSize: number }>;
   addListener(
     eventName: 'renderTelemetry',
     listenerFunc: (telemetry: RenderTelemetry) => void
@@ -169,4 +173,12 @@ export async function pickNativeMedia(kind: string) {
 export async function shareNativeVideo(uri: string, title: string): Promise<void> {
   if (!isAndroidNative()) return;
   await HyperRenderNative.shareVideoUri({ uri, title });
+}
+
+export async function saveNativeImagePng(
+  base64Data: string,
+  fileName: string
+): Promise<{ saved: boolean; contentUri: string; displayPath: string; byteSize: number } | null> {
+  if (!isAndroidNative()) return null;
+  return HyperRenderNative.saveImagePng({ base64Data, fileName });
 }

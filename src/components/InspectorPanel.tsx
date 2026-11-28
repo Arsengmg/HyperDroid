@@ -43,7 +43,9 @@ export const InspectorPanel: React.FC = () => {
       const obj = JSON.parse(project.variablesJson || '{}');
       obj[key] = nextVal;
       updateActiveProject({ variablesJson: JSON.stringify(obj, null, 2) }, { recordHistory: false });
-    } catch {}
+    } catch (err) {
+      console.warn('[HyperDroid Inspector] Gagal memperbarui JSON variabel:', err);
+    }
   }
 
   function handleLiveElementEdit(

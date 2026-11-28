@@ -301,3 +301,61 @@ export const ThemeIcon: React.FC<IconProps> = ({ size = 15 }) => (
     <path d="M8 2.5V13.5C11 13.5 13.5 11 13.5 8C13.5 5 11 2.5 8 2.5Z" fill="currentColor" />
   </svg>
 );
+
+export const SettingsIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="9" cy="9" r="2.6" />
+    <path d="M9 2.2V3.8M9 14.2V15.8M2.2 9H3.8M14.2 9H15.8M4.2 4.2L5.3 5.3M12.7 12.7L13.8 13.8M13.8 4.2L12.7 5.3M5.3 12.7L4.2 13.8" />
+  </svg>
+);
+
+export const CameraIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2.5 6C2.5 5.2 3.2 4.5 4 4.5H5.8L7 3H11L12.2 4.5H14C14.8 4.5 15.5 5.2 15.5 6V13.5C15.5 14.3 14.8 15 14 15H4C3.2 15 2.5 14.3 2.5 13.5V6Z" />
+    <circle cx="9" cy="9.5" r="2.6" />
+  </svg>
+);
+
+export const SendIcon: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M14 2L7 9M14 2L9.5 14L7 9L2 6.5L14 2Z" />
+  </svg>
+);
+
+export const EyeIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2 9C3.8 5.8 6.2 4.3 9 4.3C11.8 4.3 14.2 5.8 16 9C14.2 12.2 11.8 13.7 9 13.7C6.2 13.7 3.8 12.2 2 9Z" />
+    <circle cx="9" cy="9" r="2.2" />
+  </svg>
+);
+
+export const EyeOffIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 3L15 15M7.2 4.6C7.8 4.4 8.4 4.3 9 4.3C11.8 4.3 14.2 5.8 16 9C15.3 10.2 14.4 11.2 13.5 12M5.2 5.9C3.9 6.7 2.8 7.8 2 9C3.8 12.2 6.2 13.7 9 13.7C10.2 13.7 11.3 13.4 12.3 12.9" />
+  </svg>
+);
+
+export const KeyIcon: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="5.5" cy="8.5" r="3" />
+    <path d="M8 7L14 3M12 4.5L13.5 6" />
+  </svg>
+);
+
+export const WandIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3.5 14.5L11.5 6.5M10 4L12.5 6.5M14 2.5V4.5M13 3.5H15M5 4V5.6M4.2 4.8H5.8M13.5 10.5V12.5M12.5 11.5H14.5" />
+  </svg>
+);
+
+export const ArrowUpIcon: React.FC<IconProps> = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M8 12.5V3.5M4 7.5L8 3.5L12 7.5" />
+  </svg>
+);
+
+export const ArrowDownIcon: React.FC<IconProps> = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M8 3.5V12.5M4 8.5L8 12.5L12 8.5" />
+  </svg>
+);

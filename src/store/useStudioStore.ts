@@ -492,6 +492,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       isPlaying: false,
       selectedClipId: null,
       selectedElement: null,
+      sandboxError: null,
       previewRevision: get().previewRevision + 1
     });
   },

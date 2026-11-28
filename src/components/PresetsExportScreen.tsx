@@ -10,6 +10,7 @@ import { buildExecutableHtml } from '../engine/aiCodeNormalizer';
 import { HYPER_SANDBOX_SCRIPT } from '../engine/hyperSandbox';
 import { lintHyperframesProject } from '../engine/hyperframesLinter';
 import { exportProjectAsZip } from '../engine/zipImporter';
+import { capturePreviewFramePng } from '../services/frameSnapshot';
 import {
   cancelNativeRenderJob,
   isAndroidNative,
@@ -19,6 +20,7 @@ import {
 import type { RenderConfig, RenderPresetId, VideoCodecId } from '../types/project';
 import {
   AlertIcon,
+  CameraIcon,
   CheckCircleIcon,
   RocketIcon,
   ShareIcon,
@@ -56,6 +58,7 @@ function formatThermalLabel(status: string): string {
 
 export const PresetsExportScreen: React.FC = () => {
   const project = useStudioStore(selectActiveProject);
+  const currentTimeSec = useStudioStore((s) => s.currentTimeSec);
   const capabilities = useStudioStore((s) => s.capabilities);
   const telemetry = useStudioStore((s) => s.telemetry);
   const masterGainDb = useStudioStore((s) => s.masterGainDb);
@@ -75,6 +78,7 @@ export const PresetsExportScreen: React.FC = () => {
   const [bitrateMbps, setBitrateMbps] = useState(12);
   const [codec, setCodec] = useState<VideoCodecId>('h264');
   const [submitting, setSubmitting] = useState(false);
+  const [savingPng, setSavingPng] = useState(false);
 
   useEffect(() => {
     setCustomFps(project.fps);
@@ -252,6 +256,23 @@ export const PresetsExportScreen: React.FC = () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setStatusBanner({ kind: 'error', text: `Gagal ekspor ZIP: ${msg}` });
+    }
+  }
+
+  async function handleSaveFramePng() {
+    if (savingPng) return;
+    setSavingPng(true);
+    try {
+      const res = await capturePreviewFramePng(project, currentTimeSec);
+      setStatusBanner({
+        kind: 'pass',
+        text: `Frame PNG disimpan: ${res.savedPath} (${res.width}x${res.height})`
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusBanner({ kind: 'error', text: msg });
+    } finally {
+      setSavingPng(false);
     }
   }
 
@@ -517,16 +538,20 @@ export const PresetsExportScreen: React.FC = () => {
             </button>
           )}
 
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button type="button" className="btn btn-cta" style={{ flex: 1 }} onClick={handleExportZip} disabled={isRendering}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-cta" style={{ flex: 1, minWidth: '140px' }} onClick={handleExportZip} disabled={isRendering}>
               <ZipIcon />
               <span>Simpan Proyek (.zip)</span>
+            </button>
+            <button type="button" className="btn btn-cta" style={{ flex: 1, minWidth: '140px' }} onClick={() => void handleSaveFramePng()} disabled={isRendering || savingPng}>
+              <CameraIcon size={16} />
+              <span>{savingPng ? 'Menyimpan...' : 'Simpan Frame PNG'}</span>
             </button>
             {telemetry.outputUri && (
               <button
                 type="button"
                 className="btn btn-cyan btn-cta"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: '140px' }}
                 onClick={() => void shareNativeVideo(telemetry.outputUri!, project.name)}
               >
                 <ShareIcon />

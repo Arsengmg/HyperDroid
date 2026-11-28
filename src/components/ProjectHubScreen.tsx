@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Clipboard } from '@capacitor/clipboard';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
+import { useAiStudioStore } from '../store/useAiStudioStore';
 import { extractAiResponseCode } from '../engine/aiCodeNormalizer';
 import { importProjectZip } from '../engine/zipImporter';
 import { generateUniversalAiPrompt } from '../engine/promptGenerator';
@@ -8,6 +8,7 @@ import { REGISTRY_BLOCKS } from '../engine/blocksRegistry';
 import { getPresetDimensions } from '../engine/preflightAudit';
 import { lintHyperframesProject } from '../engine/hyperframesLinter';
 import { isAndroidNative, startWifiPushServer, stopWifiPushServer } from '../engine/nativeBridge';
+import { copyTextSafe, readClipboardSafe } from '../services/aiStudioService';
 import {
   CheckCircleIcon,
   ChevronRightIcon,
@@ -15,8 +16,10 @@ import {
   CopyIcon,
   CpuIcon,
   PlayIcon,
+  SettingsIcon,
   SparklesIcon,
   TrashIcon,
+  WandIcon,
   WifiIcon,
   ZipIcon
 } from './Icons';
@@ -39,6 +42,12 @@ export const ProjectHubScreen: React.FC = () => {
   const setWifiModalOpen = useStudioStore((s) => s.setWifiModalOpen);
   const setWifiState = useStudioStore((s) => s.setWifiState);
 
+  const aiMode = useAiStudioStore((s) => s.settings.mode);
+  const activeSkillsCount = useAiStudioStore((s) => s.skills.filter((sk) => sk.enabled).length);
+  const openCreateModal = useAiStudioStore((s) => s.openCreateModal);
+  const openSettings = useAiStudioStore((s) => s.openSettings);
+  const clearProjectAiState = useAiStudioStore((s) => s.clearProjectAiState);
+
   const [manualOpen, setManualOpen] = useState(false);
   const [pasteName, setPasteName] = useState('');
   const [pasteText, setPasteText] = useState('');
@@ -55,26 +64,11 @@ export const ProjectHubScreen: React.FC = () => {
   async function handleOneTapPaste() {
     setPasteError(null);
     try {
-      const clip = await Clipboard.read();
-      if (clip.value && clip.value.trim().length > 0) {
-        createFromAiPaste(clip.value);
-        return;
-      }
+      const clipText = await readClipboardSafe();
+      createFromAiPaste(clipText);
+    } catch (err) {
       setManualOpen(true);
-      setPasteError('Clipboard kosong. Tempel kode HTML/animasi AI pada kolom di bawah.');
-    } catch {
-      try {
-        const text = await navigator.clipboard.readText();
-        if (text.trim().length > 0) {
-          createFromAiPaste(text);
-          return;
-        }
-        setManualOpen(true);
-        setPasteError('Clipboard kosong. Tempel kode AI secara manual.');
-      } catch {
-        setManualOpen(true);
-        setPasteError('Izin clipboard dibatasi. Silakan tempel langsung pada kolom di bawah.');
-      }
+      setPasteError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -113,14 +107,14 @@ export const ProjectHubScreen: React.FC = () => {
       includeBeatMarkers: true
     });
     try {
-      await Clipboard.write({ string: prompt });
-    } catch (clipErr) {
-      console.warn('[HyperDroid Hub] Capacitor clipboard unavailable, using navigator:', clipErr);
-      await navigator.clipboard.writeText(prompt).catch((navErr) => {
-        console.warn('[HyperDroid Hub] Navigator clipboard failed:', navErr);
+      await copyTextSafe(prompt);
+      setStatusBanner({ kind: 'pass', text: 'Prompt AI disalin ke clipboard.' });
+    } catch (err) {
+      setStatusBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : String(err)
       });
     }
-    setStatusBanner({ kind: 'pass', text: 'Prompt AI disalin ke clipboard.' });
   }
 
   async function handleToggleWifiListener() {
@@ -171,6 +165,46 @@ export const ProjectHubScreen: React.FC = () => {
             Editor Kode
           </button>
         </div>
+
+        {/* Hybrid AI Studio Quick Card */}
+        <section className="ai-hero-card" aria-label="Buat Video dengan AI">
+          <div className="row-between">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#f8fafc' }}>
+                  Hybrid AI Studio
+                </h2>
+                <span className={aiMode === 'gemini' ? 'ai-badge-yellow' : 'ai-badge-emerald'}>
+                  {aiMode === 'gemini' ? 'Gemini API' : 'Tanpa Key'}
+                </span>
+              </div>
+              <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#9ca3af' }}>
+                Buat video baru dari ide teks dengan {activeSkillsCount} Skill aktif.
+              </p>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="ai-btn-yellow"
+              style={{ flex: 2, minWidth: '170px' }}
+              onClick={openCreateModal}
+            >
+              <WandIcon size={16} />
+              <span>Buat dengan AI</span>
+            </button>
+            <button
+              type="button"
+              className="ai-btn-surface"
+              style={{ flex: 1, minHeight: '44px', minWidth: '120px' }}
+              onClick={() => openSettings('connection')}
+            >
+              <SettingsIcon size={15} />
+              <span>AI &amp; Skill</span>
+            </button>
+          </div>
+        </section>
 
         {/* Langkah 1: Tempel Kode AI atau Pilih ZIP */}
         <section className="card" aria-label="Masukkan Kode AI atau File Proyek">
@@ -364,7 +398,10 @@ export const ProjectHubScreen: React.FC = () => {
                   type="button"
                   className="btn btn-icon btn-danger"
                   aria-label={`Hapus proyek ${proj.name}`}
-                  onClick={() => deleteProject(proj.id)}
+                  onClick={() => {
+                    deleteProject(proj.id);
+                    clearProjectAiState(proj.id);
+                  }}
                 >
                   <TrashIcon />
                 </button>
