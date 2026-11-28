@@ -1,0 +1,399 @@
+import type { CodeMode, HyperProject, MediaAlias, ProjectVariableSchema } from '../types/project';
+
+export interface ExtractedAiCode {
+  codeMode: CodeMode;
+  singleHtml: string;
+  indexHtml: string;
+  styleCss: string;
+  scriptJs: string;
+  variablesJson: string;
+  detectedLibraries: string[];
+  referencedAliases: string[];
+  externalUrls: string[];
+  suggestedDurationSec: number | null;
+  summary: string;
+}
+
+interface FenceBlock {
+  lang: string;
+  content: string;
+}
+
+const FENCE_RE = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+
+export const OFFLINE_CDN_MAP: Array<{ pattern: RegExp; localPath: string; label: string }> = [
+  { pattern: /gsap(?:\.min)?\.js/i, localPath: 'gsap.min.js', label: 'GSAP 3' },
+  { pattern: /TextPlugin(?:\.min)?\.js/i, localPath: 'TextPlugin.min.js', label: 'GSAP TextPlugin' },
+  { pattern: /MotionPathPlugin(?:\.min)?\.js/i, localPath: 'MotionPathPlugin.min.js', label: 'GSAP MotionPathPlugin' },
+  { pattern: /three(?:\.module)?(?:\.min)?\.js/i, localPath: 'three.min.js', label: 'Three.js' },
+  { pattern: /anime(?:\.min)?\.js/i, localPath: 'anime.min.js', label: 'Anime.js' },
+  { pattern: /lottie(?:\.min)?\.js/i, localPath: 'lottie.min.js', label: 'Lottie-Web' },
+  { pattern: /hyper-shaders\.js/i, localPath: 'hyper-shaders.js', label: 'HyperShaders' },
+  { pattern: /fonts\.googleapis\.com/i, localPath: 'offline-fonts.css', label: 'Offline Fonts' }
+];
+
+export function extractAiResponseCode(rawInput: string): ExtractedAiCode {
+  const trimmed = rawInput.trim();
+  const blocks: FenceBlock[] = [];
+
+  let match: RegExpExecArray | null;
+  FENCE_RE.lastIndex = 0;
+  while ((match = FENCE_RE.exec(trimmed)) !== null) {
+    const lang = (match[1] || '').toLowerCase().trim();
+    const content = match[2].trim();
+    if (content.length > 0) {
+      blocks.push({ lang, content });
+    }
+  }
+
+  const htmlParts: string[] = [];
+  const cssParts: string[] = [];
+  const jsParts: string[] = [];
+  const jsonParts: string[] = [];
+
+  if (blocks.length > 0) {
+    for (const block of blocks) {
+      if (block.lang === 'html' || block.lang === 'htm' || block.lang === 'svg') {
+        htmlParts.push(block.content);
+      } else if (block.lang === 'css' || block.lang === 'scss') {
+        cssParts.push(block.content);
+      } else if (block.lang === 'js' || block.lang === 'javascript' || block.lang === 'ts') {
+        jsParts.push(block.content);
+      } else if (block.lang === 'json') {
+        jsonParts.push(block.content);
+      } else {
+        if (/<(!doctype|html|head|body|div|canvas|svg|style|script)\b/i.test(block.content)) {
+          htmlParts.push(block.content);
+        } else if (/(gsap\.|THREE\.|anime\(|requestAnimationFrame|document\.)/.test(block.content)) {
+          jsParts.push(block.content);
+        } else if (/\{[\s\S]*:[\s\S]*;[\s\S]*\}/.test(block.content) && !/function\s*\(/.test(block.content)) {
+          cssParts.push(block.content);
+        } else {
+          htmlParts.push(block.content);
+        }
+      }
+    }
+  } else {
+    if (/<(!doctype|html|head|body|div|canvas|svg|style|script)\b/i.test(trimmed)) {
+      htmlParts.push(trimmed);
+    } else if (/(gsap\.|THREE\.|anime\(|requestAnimationFrame|document\.)/.test(trimmed)) {
+      jsParts.push(trimmed);
+    } else if (/\{[\s\S]*:[\s\S]*;[\s\S]*\}/.test(trimmed)) {
+      cssParts.push(trimmed);
+    } else {
+      htmlParts.push(`<div class="stage">\n  <h1>${escapeHtml(trimmed.slice(0, 140) || 'HyperDroid Stage')}</h1>\n</div>`);
+    }
+  }
+
+  const combinedHtml = htmlParts.join('\n\n');
+  const combinedCss = cssParts.join('\n\n');
+  const combinedJs = jsParts.join('\n\n');
+  const variablesJson = jsonParts.find((j) => isValidJsonObject(j)) || '{}';
+
+  const isSingleFullDoc =
+    htmlParts.length > 0 &&
+    cssParts.length === 0 &&
+    jsParts.length === 0;
+
+  const codeMode: CodeMode = isSingleFullDoc ? 'single-html' : 'split-tabs';
+
+  const allSource = [combinedHtml, combinedCss, combinedJs].join('\n');
+  const { detectedLibraries, externalUrls } = analyzeLibrariesAndUrls(allSource);
+  const referencedAliases = extractLocalAliases(allSource);
+  const suggestedDurationSec = estimateDurationSec(allSource);
+
+  const singleHtml = isSingleFullDoc
+    ? ensureHtmlDocument(combinedHtml)
+    : composeSplitToSingleHtml(
+        combinedHtml || '<div id="app" class="stage"></div>',
+        combinedCss,
+        combinedJs
+      );
+
+  const summaryParts: string[] = [];
+  summaryParts.push(codeMode === 'single-html' ? 'Single-File HTML' : '3-Tab HTML/CSS/JS');
+  if (detectedLibraries.length > 0) summaryParts.push(detectedLibraries.join(', '));
+  if (referencedAliases.length > 0) summaryParts.push(`${referencedAliases.length} media alias(es)`);
+
+  return {
+    codeMode,
+    singleHtml,
+    indexHtml: combinedHtml || '<div id="app" class="stage"></div>',
+    styleCss: combinedCss || 'html, body { margin: 0; width: 100%; height: 100%; background: #1A1918; color: #F4F3F0; }',
+    scriptJs: combinedJs,
+    variablesJson,
+    detectedLibraries,
+    referencedAliases,
+    externalUrls,
+    suggestedDurationSec,
+    summary: summaryParts.join(' | ')
+  };
+}
+
+export function analyzeLibrariesAndUrls(code: string): {
+  detectedLibraries: string[];
+  externalUrls: string[];
+} {
+  const libs = new Set<string>();
+  const urls = new Set<string>();
+
+  if (/\bgsap\b/i.test(code)) libs.add('GSAP 3');
+  if (/\bTHREE\b|three(?:\.module)?(?:\.min)?\.js/i.test(code)) libs.add('Three.js');
+  if (/\banime\s*\(|anime(?:\.min)?\.js/i.test(code)) libs.add('Anime.js');
+  if (/\blottie\b/i.test(code)) libs.add('Lottie-Web');
+  if (/HyperShaders|hyper-shaders\.js/i.test(code)) libs.add('HyperShaders');
+  if (/@keyframes\b|animation\s*:/i.test(code)) libs.add('CSS Animations');
+  if (/getContext\(\s*['"]webgl/i.test(code) || /ShaderMaterial/i.test(code)) libs.add('WebGL / GLSL');
+  if (/backdrop-filter\s*:/i.test(code)) libs.add('CSS Backdrop Filter');
+
+  const urlRe = /https?:\/\/[^\s"'`)>]+/gi;
+  let m: RegExpExecArray | null;
+  while ((m = urlRe.exec(code)) !== null) {
+    urls.add(m[0]);
+  }
+
+  return {
+    detectedLibraries: Array.from(libs),
+    externalUrls: Array.from(urls)
+  };
+}
+
+export function extractLocalAliases(code: string): string[] {
+  const found = new Set<string>();
+  const aliasRe = /['"`](\.\/[A-Za-z0-9_.\-\/]+\.(?:mp3|wav|m4a|aac|ogg|flac|mp4|webm|mov|png|jpe?g|webp|gif|svg|woff2?|ttf|otf|json))['"`]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = aliasRe.exec(code)) !== null) {
+    found.add(m[1]);
+  }
+  return Array.from(found);
+}
+
+export function estimateDurationSec(code: string): number | null {
+  const dataDur = code.match(/data-duration\s*=\s*["'](\d+(?:\.\d+)?)["']/i);
+  if (dataDur) {
+    const dv = Number(dataDur[1]);
+    if (Number.isFinite(dv) && dv >= 0.5) return Math.round(dv * 10) / 10;
+  }
+  const explicit = code.match(/\b(?:TOTAL_DURATION|totalDuration|DURATION_SEC|durationSec|VIDEO_DURATION|duration)\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+  if (explicit) {
+    const val = Number(explicit[1]);
+    if (Number.isFinite(val) && val >= 0.5) return Math.round(val * 10) / 10;
+  }
+  return null;
+}
+
+export function isOfflineInterceptedUrl(url: string): boolean {
+  return OFFLINE_CDN_MAP.some((entry) => entry.pattern.test(url));
+}
+
+export function rewriteCdnToOfflineVendor(html: string, vendorOriginPrefix: string): string {
+  const prefix = vendorOriginPrefix.endsWith('/') ? vendorOriginPrefix : `${vendorOriginPrefix}/`;
+  let out = html.replace(/https?:\/\/[^\s"'`)>]+/gi, (fullUrl) => {
+    for (const entry of OFFLINE_CDN_MAP) {
+      if (entry.pattern.test(fullUrl)) {
+        return `${prefix}${entry.localPath}`;
+      }
+    }
+    return fullUrl;
+  });
+  out = out.replace(/(['"])\/vendor\/([^'"]+)\1/g, `$1${prefix}$2$1`);
+  return out;
+}
+
+export function parseVariablesSchema(variablesJson: string): ProjectVariableSchema[] {
+  try {
+    const parsed = JSON.parse(variablesJson || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const items: ProjectVariableSchema[] = [];
+    for (const [key, rawVal] of Object.entries(parsed)) {
+      if (typeof rawVal === 'number') {
+        items.push({
+          key,
+          label: key.replace(/[_-]+/g, ' '),
+          type: 'number',
+          value: rawVal,
+          min: 0,
+          max: Math.max(100, Math.abs(rawVal) * 2),
+          step: Number.isInteger(rawVal) ? 1 : 0.1
+        });
+      } else if (typeof rawVal === 'string') {
+        const isColor = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawVal.trim());
+        items.push({
+          key,
+          label: key.replace(/[_-]+/g, ' '),
+          type: isColor ? 'color' : 'text',
+          value: rawVal
+        });
+      }
+    }
+    return items;
+  } catch (err) {
+    console.warn('[HyperDroid] Failed to parse variables schema JSON:', err);
+    return [];
+  }
+}
+
+export function buildExecutableHtml(
+  project: HyperProject,
+  sandboxScript: string,
+  options: {
+    forNativeRender?: boolean;
+    vendorOriginPrefix?: string;
+    mediaAliases?: MediaAlias[];
+  } = {}
+): string {
+  const vendorPrefix = options.vendorOriginPrefix ?? '/vendor/';
+  const aliases = options.mediaAliases ?? project.mediaAliases;
+
+  let baseHtml =
+    project.codeMode === 'single-html'
+      ? ensureHtmlDocument(project.singleHtml)
+      : composeSplitToSingleHtml(project.indexHtml, project.styleCss, project.scriptJs);
+
+  baseHtml = rewriteCdnToOfflineVendor(baseHtml, vendorPrefix);
+
+  let varsObject: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(project.variablesJson || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      varsObject = parsed as Record<string, unknown>;
+    }
+  } catch (err) {
+    console.warn('[HyperDroid] Invalid variablesJson in buildExecutableHtml, falling back to empty object:', err);
+    varsObject = {};
+  }
+  for (const [k, v] of Object.entries(varsObject)) {
+    const tokenRe = new RegExp(`\\{\\{\\s*${escapeRegExp(k)}\\s*\\}\\}`, 'g');
+    baseHtml = baseHtml.replace(tokenRe, String(v));
+  }
+
+  const aliasMap: Record<string, string> = {};
+  for (const media of aliases) {
+    const normalizedAlias = media.alias.startsWith('./') ? media.alias : `./${media.alias}`;
+    const targetUri = options.forNativeRender
+      ? `https://appassets.androidplatform.net/media/${encodeURIComponent(normalizedAlias.slice(2))}`
+      : media.uri;
+    aliasMap[normalizedAlias] = targetUri;
+    aliasMap[normalizedAlias.slice(2)] = targetUri;
+    if (!options.forNativeRender && media.uri) {
+      const escaped = escapeRegExp(normalizedAlias);
+      baseHtml = baseHtml.replace(new RegExp(escaped, 'g'), targetUri);
+    }
+  }
+
+  const transparentCss = project.transparentOverlay
+    ? `<style data-hyperdroid-transparent>
+html, body {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+</style>`
+    : '';
+
+  const safeDurationSec =
+    Number.isFinite(project.durationSec) && project.durationSec >= 0.5 ? project.durationSec : 10;
+  const nativeBootFlags = options.forNativeRender
+    ? `window.__HYPERDROID_NATIVE_RENDER__ = true;
+window.__HYPERDROID_DURATION_SEC__ = ${safeDurationSec};
+window.__HYPERDROID_AUDIO_CAPTURE__ = true;
+`
+    : `window.__HYPERDROID_NATIVE_RENDER__ = false;
+window.__HYPERDROID_DURATION_SEC__ = ${safeDurationSec};
+`;
+
+  const bootstrapScript = `<script data-hyperdroid-sandbox>
+${nativeBootFlags}window.__HYPER_VARS__ = ${JSON.stringify(varsObject)};
+window.__HYPER_MEDIA_MAP__ = ${JSON.stringify(aliasMap)};
+${sandboxScript}
+if (window.__HYPERDROID__) {
+  window.__HYPERDROID__.setSeed(${Math.trunc(project.seed)});
+  window.__HYPERDROID__.setFps(${Math.max(1, Math.round(project.fps))});
+  if (typeof window.__HYPERDROID__.setDuration === 'function') {
+    window.__HYPERDROID__.setDuration(${safeDurationSec});
+  }
+}
+</script>`;
+
+  const offlineFontsLink = `<link rel="stylesheet" href="${vendorPrefix}offline-fonts.css" />`;
+  const hasViewportMeta = /<meta\b[^>]*name\s*=\s*["']viewport["'][^>]*>/i.test(baseHtml);
+  const viewportMeta = options.forNativeRender && !hasViewportMeta
+    ? '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />\n'
+    : '';
+
+  if (/<head[^>]*>/i.test(baseHtml)) {
+    baseHtml = baseHtml.replace(
+      /<head([^>]*)>/i,
+      `<head$1>\n${viewportMeta}${bootstrapScript}\n${offlineFontsLink}\n${transparentCss}`
+    );
+  } else if (/<html[^>]*>/i.test(baseHtml)) {
+    baseHtml = baseHtml.replace(
+      /<html([^>]*)>/i,
+      `<html$1>\n<head>\n${viewportMeta}${bootstrapScript}\n${offlineFontsLink}\n${transparentCss}\n</head>`
+    );
+  } else {
+    baseHtml = `<!doctype html><html><head>\n${viewportMeta}${bootstrapScript}\n${offlineFontsLink}\n${transparentCss}\n</head><body>${baseHtml}</body></html>`;
+  }
+
+  return baseHtml;
+}
+
+function ensureHtmlDocument(html: string): string {
+  if (/<html[\s>]/i.test(html)) return html;
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }</style>
+</head>
+<body>
+${html}
+</body>
+</html>`;
+}
+
+function composeSplitToSingleHtml(htmlBody: string, css: string, js: string): string {
+  const cleanBody = /<body[\s>]/i.test(htmlBody)
+    ? htmlBody
+    : `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+</head>
+<body>
+${htmlBody}
+</body>
+</html>`;
+
+  const withCss = css.trim()
+    ? cleanBody.replace(/<\/head>/i, `<style>\n${css}\n</style>\n</head>`)
+    : cleanBody;
+
+  return js.trim()
+    ? withCss.replace(/<\/body>/i, `<script>\n${js}\n</script>\n</body>`)
+    : withCss;
+}
+
+function isValidJsonObject(input: string): boolean {
+  try {
+    const parsed = JSON.parse(input);
+    return Boolean(parsed) && typeof parsed === 'object' && !Array.isArray(parsed);
+  } catch (err) {
+    // Expected when inspecting partial or non-object JSON snippets
+    void err;
+    return false;
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

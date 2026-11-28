@@ -1,0 +1,141 @@
+import React, { useEffect, useState } from 'react';
+import { Clipboard } from '@capacitor/clipboard';
+import { useStudioStore } from '../store/useStudioStore';
+import { isAndroidNative, startWifiPushServer, stopWifiPushServer } from '../engine/nativeBridge';
+
+export const WifiPushModal: React.FC = () => {
+  const open = useStudioStore((s) => s.wifiModalOpen);
+  const setOpen = useStudioStore((s) => s.setWifiModalOpen);
+  const wifiState = useStudioStore((s) => s.wifiState);
+  const setWifiState = useStudioStore((s) => s.setWifiState);
+  const setStatusBanner = useStudioStore((s) => s.setStatusBanner);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setOpen(false);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, setOpen]);
+
+  if (!open) return null;
+
+  const endpointUrl = wifiState.urls[0] || `http://127.0.0.1:${wifiState.port}`;
+  const curlCmd = `curl -X POST "${endpointUrl}/push" -H "Content-Type: application/json" -H "X-HyperDroid-Token: ${wifiState.token || 'YOUR_TOKEN'}" -d @project.json`;
+
+  async function handleToggleServer() {
+    setBusy(true);
+    try {
+      if (wifiState.running) {
+        await stopWifiPushServer();
+        setWifiState({ ...wifiState, running: false });
+      } else {
+        const next = await startWifiPushServer();
+        setWifiState(next);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setWifiState({ ...wifiState, error: msg });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyCommand() {
+    try {
+      await Clipboard.write({ string: curlCmd });
+    } catch {
+      await navigator.clipboard.writeText(curlCmd).catch(() => {});
+    }
+    setStatusBanner({ kind: 'info', text: 'Copied Wi-Fi/ADB push command.' });
+  }
+
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={() => setOpen(false)}>
+      <div
+        className="modal-frame"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wifi-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="panel-bar">
+          <h2 id="wifi-modal-title" className="panel-heading">
+            Wi-Fi &amp; ADB Direct Push Receiver
+          </h2>
+          <button type="button" className="btn" onClick={() => setOpen(false)}>
+            Close (Esc)
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className="kv-grid">
+            <div className="kv-cell">
+              <div className="kv-label">Receiver Status</div>
+              <div className="kv-value" style={{ color: wifiState.running ? 'var(--signal-pass)' : 'var(--text-muted)' }}>
+                {wifiState.running ? 'LISTENING' : 'STOPPED'}
+              </div>
+            </div>
+            <div className="kv-cell">
+              <div className="kv-label">Port</div>
+              <div className="kv-value tabular">{wifiState.port}</div>
+            </div>
+            <div className="kv-cell">
+              <div className="kv-label">Session Token</div>
+              <div className="kv-value tabular">{wifiState.token || 'N/A'}</div>
+            </div>
+          </div>
+
+          {!isAndroidNative() && (
+            <div className="badge warn">
+              WEB PREVIEW: Local HTTP socket server binds inside the Android APK on port 8765.
+            </div>
+          )}
+
+          {wifiState.error && (
+            <div className="badge error" role="alert">
+              {wifiState.error}
+            </div>
+          )}
+
+          <div className="field-group">
+            <label htmlFor="wifi-curl-cmd" className="field-label">
+              Agent Push Command (LAN or adb reverse tcp:8765 tcp:8765)
+            </label>
+            <textarea
+              id="wifi-curl-cmd"
+              className="textarea"
+              readOnly
+              value={curlCmd}
+            />
+          </div>
+
+          {wifiState.lastReceivedName && (
+            <div className="kv-cell">
+              <div className="kv-label">Last Received Project</div>
+              <div style={{ fontSize: '12px', marginTop: '4px' }}>
+                {wifiState.lastReceivedName}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="modal-footer">
+          <button type="button" className="btn" onClick={copyCommand}>
+            Copy cURL
+          </button>
+          <button
+            type="button"
+            className={`btn ${wifiState.running ? 'btn-danger' : 'btn-primary'}`}
+            onClick={handleToggleServer}
+            disabled={busy || !isAndroidNative()}
+          >
+            {wifiState.running ? 'Stop Server' : 'Start Receiver'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
