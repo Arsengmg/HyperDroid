@@ -53,54 +53,16 @@ copyFileToTargets(path.join(rootDir, 'node_modules', 'gsap', 'dist', 'gsap.min.j
 copyFileToTargets(path.join(rootDir, 'node_modules', 'gsap', 'dist', 'TextPlugin.min.js'), 'TextPlugin.min.js');
 copyFileToTargets(path.join(rootDir, 'node_modules', 'gsap', 'dist', 'MotionPathPlugin.min.js'), 'MotionPathPlugin.min.js');
 
-// 2. Three.js offline bundle
-const threeBuildDir = path.join(rootDir, 'node_modules', 'three', 'build');
-if (fs.existsSync(path.join(threeBuildDir, 'three.core.min.js'))) {
-  copyFileToTargets(path.join(threeBuildDir, 'three.core.min.js'), 'three.core.min.js');
-}
-if (fs.existsSync(path.join(threeBuildDir, 'three.module.min.js'))) {
-  copyFileToTargets(path.join(threeBuildDir, 'three.module.min.js'), 'three.module.min.js');
-  const threeWrapper = `/* Offline Three.js classic + module bridge */
-(function () {
-  if (window.THREE) return;
-  var currentScript = document.currentScript;
-  var baseUrl = currentScript && currentScript.src
-    ? currentScript.src.replace(/\\/[^/]*$/, '/')
-    : '/vendor/';
-  try {
-    var xhr = new XMLHttpRequest();
-    xhr.open('GET', baseUrl + 'three.module.min.js', false);
-    xhr.send(null);
-    if (xhr.status >= 200 && xhr.status < 300) {
-      var code = xhr.responseText;
-      var coreCode = '';
-      if (code.indexOf('three.core.min.js') !== -1) {
-        var coreXhr = new XMLHttpRequest();
-        coreXhr.open('GET', baseUrl + 'three.core.min.js', false);
-        coreXhr.send(null);
-        if (coreXhr.status >= 200 && coreXhr.status < 300) {
-          coreCode = coreXhr.responseText;
-        }
-      }
-      var blobUrlCore = coreCode
-        ? URL.createObjectURL(new Blob([coreCode], { type: 'application/javascript' }))
-        : '';
-      var patched = blobUrlCore
-        ? code.replace(/["']\\.\\/three\\.core\\.min\\.js["']/g, JSON.stringify(blobUrlCore))
-        : code;
-      var modBlob = URL.createObjectURL(new Blob([patched], { type: 'application/javascript' }));
-      window.__HYPERDROID_THREE_PROMISE__ = import(modBlob).then(function (mod) {
-        window.THREE = mod;
-        window.dispatchEvent(new CustomEvent('hyperdroid:three-ready', { detail: mod }));
-        return mod;
-      });
+// 2. Three.js stable UMD offline bundle (window.THREE)
+const threeMinSrc = path.join(rootDir, 'node_modules', 'three', 'build', 'three.min.js');
+copyFileToTargets(threeMinSrc, 'three.min.js');
+for (const dir of targets) {
+  for (const staleFile of ['three.module.min.js', 'three.core.min.js']) {
+    const stalePath = path.join(dir, staleFile);
+    if (fs.existsSync(stalePath)) {
+      fs.unlinkSync(stalePath);
     }
-  } catch (err) {
-    console.error('[HyperDroid Vendor] Failed to load offline Three.js:', err);
   }
-})();
-`;
-  writeTextToTargets('three.min.js', threeWrapper);
 }
 
 // 3. Anime.js + Lottie-Web
@@ -242,5 +204,15 @@ const shadersCode = extractExportedTemplateString(
   'HYPER_SHADERS_SCRIPT'
 );
 if (shadersCode) writeTextToTargets('hyper-shaders.js', shadersCode);
+
+// Verify critical offline bundles exist and are non-trivial (> 50 KB)
+for (const dir of targets) {
+  for (const requiredFile of ['three.min.js', 'gsap.min.js']) {
+    const filePath = path.join(dir, requiredFile);
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).size <= 50_000) {
+      throw new Error(`Invalid or undersized offline vendor bundle: ${filePath}`);
+    }
+  }
+}
 
 console.log('[sync-vendor] Synced offline vendor assets to:', targets.join(', '));

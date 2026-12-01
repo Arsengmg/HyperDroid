@@ -247,8 +247,12 @@ export async function discoverGeminiModels(
 
   const { signal, cleanup, didTimeout } = createLinkedController(25_000, externalSignal);
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(trimmedKey)}`;
-    const resp = await fetch(url, { method: 'GET', signal });
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models';
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': trimmedKey },
+      signal
+    });
 
     if (!resp.ok) {
       const apiMsg = await parseGeminiErrorMessage(resp);
@@ -387,7 +391,7 @@ export async function generateWithFallbackQueue(options: {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         modelId
-      )}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
+      )}:generateContent`;
 
       const body = {
         systemInstruction: {
@@ -406,7 +410,10 @@ export async function generateWithFallbackQueue(options: {
 
       const resp = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': trimmedKey
+        },
         body: JSON.stringify(body),
         signal
       });

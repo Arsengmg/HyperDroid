@@ -1,4 +1,4 @@
-import type { CodeMode, HyperProject, MediaAlias, ProjectVariableSchema } from '../types/project';
+import type { AspectRatioId, CodeMode, HyperProject, MediaAlias, ProjectVariableSchema } from '../types/project';
 
 export interface ExtractedAiCode {
   codeMode: CodeMode;
@@ -11,6 +11,7 @@ export interface ExtractedAiCode {
   referencedAliases: string[];
   externalUrls: string[];
   suggestedDurationSec: number | null;
+  suggestedAspectRatio: AspectRatioId | null;
   summary: string;
 }
 
@@ -22,12 +23,22 @@ interface FenceBlock {
 const FENCE_RE = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
 
 export const OFFLINE_CDN_MAP: Array<{ pattern: RegExp; localPath: string; label: string }> = [
-  { pattern: /gsap(?:\.min)?\.js/i, localPath: 'gsap.min.js', label: 'GSAP 3' },
-  { pattern: /TextPlugin(?:\.min)?\.js/i, localPath: 'TextPlugin.min.js', label: 'GSAP TextPlugin' },
-  { pattern: /MotionPathPlugin(?:\.min)?\.js/i, localPath: 'MotionPathPlugin.min.js', label: 'GSAP MotionPathPlugin' },
-  { pattern: /three(?:\.module)?(?:\.min)?\.js/i, localPath: 'three.min.js', label: 'Three.js' },
-  { pattern: /anime(?:\.min)?\.js/i, localPath: 'anime.min.js', label: 'Anime.js' },
-  { pattern: /lottie(?:\.min)?\.js/i, localPath: 'lottie.min.js', label: 'Lottie-Web' },
+  { pattern: /TextPlugin(?:\.min)?\.m?js/i, localPath: 'TextPlugin.min.js', label: 'GSAP TextPlugin' },
+  { pattern: /MotionPathPlugin(?:\.min)?\.m?js/i, localPath: 'MotionPathPlugin.min.js', label: 'GSAP MotionPathPlugin' },
+  {
+    pattern:
+      /(?:^|\/)gsap(?:\.(?:min|umd|esm))?\.m?js(?:[?#]|$)|^https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm|esm\.sh|cdn\.skypack\.dev)\/gsap(?:@[^/?#]+)?(?:\/(?:\+esm|(?:dist\/)?gsap(?:\.(?:min|umd|esm))?\.m?js)?)?(?:[?#]|$)/i,
+    localPath: 'gsap.min.js',
+    label: 'GSAP 3'
+  },
+  {
+    pattern:
+      /^(?!.*\/examples\/jsm?\/)(?:(?:.*\/)?three(?:\.(?:module|core|umd|global|browser))?(?:\.min)?\.(?:m?js|cjs)(?:[?#].*)?$|https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm|esm\.sh|cdn\.skypack\.dev)\/three(?:@[^/?#]+)?(?:\/(?:\+esm|build\/three[^/?#]*)?)?(?:[?#].*)?$|https?:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/three\.js\/[^/?#]+\/three(?:\.(?:module|core|umd|global|browser))?(?:\.min)?\.(?:m?js|cjs)(?:[?#].*)?$)/i,
+    localPath: 'three.min.js',
+    label: 'Three.js'
+  },
+  { pattern: /anime(?:\.min)?\.m?js/i, localPath: 'anime.min.js', label: 'Anime.js' },
+  { pattern: /lottie(?:\.min)?\.m?js/i, localPath: 'lottie.min.js', label: 'Lottie-Web' },
   { pattern: /hyper-shaders\.js/i, localPath: 'hyper-shaders.js', label: 'HyperShaders' },
   { pattern: /fonts\.googleapis\.com/i, localPath: 'offline-fonts.css', label: 'Offline Fonts' }
 ];
@@ -101,6 +112,7 @@ export function extractAiResponseCode(rawInput: string): ExtractedAiCode {
   const { detectedLibraries, externalUrls } = analyzeLibrariesAndUrls(allSource);
   const referencedAliases = extractLocalAliases(allSource);
   const suggestedDurationSec = estimateDurationSec(allSource);
+  const suggestedAspectRatio = detectAspectRatioFromHtml(allSource);
 
   const singleHtml = isSingleFullDoc
     ? ensureHtmlDocument(combinedHtml)
@@ -126,6 +138,7 @@ export function extractAiResponseCode(rawInput: string): ExtractedAiCode {
     referencedAliases,
     externalUrls,
     suggestedDurationSec,
+    suggestedAspectRatio,
     summary: summaryParts.join(' | ')
   };
 }
@@ -182,19 +195,175 @@ export function estimateDurationSec(code: string): number | null {
   return null;
 }
 
+export function classifyAspectRatio(width: number, height: number): AspectRatioId {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return '9:16';
+  }
+  const ratio = width / height;
+  if (ratio >= 2.0) return '21:9';
+  if (ratio >= 1.25) return '16:9';
+  if (ratio <= 0.8) return '9:16';
+  return '1:1';
+}
+
+export function detectAspectRatioFromHtml(code: string): AspectRatioId | null {
+  // 1. Explicit <meta name="hyperdroid-aspect" content="...">
+  const aspectMetaMatch =
+    code.match(/<meta\b[^>]*\bname\s*=\s*["']hyperdroid-aspect["'][^>]*\bcontent\s*=\s*["']([^"']+)["']/i) ??
+    code.match(/<meta\b[^>]*\bcontent\s*=\s*["']([^"']+)["'][^>]*\bname\s*=\s*["']hyperdroid-aspect["']/i);
+  if (aspectMetaMatch) {
+    const val = aspectMetaMatch[1].trim().toLowerCase();
+    if (val === '16:9' || val === 'landscape') return '16:9';
+    if (val === '9:16' || val === 'portrait') return '9:16';
+    if (val === '1:1' || val === 'square') return '1:1';
+    if (val === '21:9') return '21:9';
+  }
+
+  // 2. Explicit <meta name="hyperdroid-resolution" content="WxH">
+  const resMetaMatch =
+    code.match(/<meta\b[^>]*\bname\s*=\s*["']hyperdroid-resolution["'][^>]*\bcontent\s*=\s*["'](\d+)\s*[x×]\s*(\d+)["']/i) ??
+    code.match(/<meta\b[^>]*\bcontent\s*=\s*["'](\d+)\s*[x×]\s*(\d+)["'][^>]*\bname\s*=\s*["']hyperdroid-resolution["']/i);
+  if (resMetaMatch) {
+    return classifyAspectRatio(Number(resMetaMatch[1]), Number(resMetaMatch[2]));
+  }
+
+  // 3. CSS aspect-ratio: W / H or single float
+  const cssAspectMatch = code.match(/\baspect-ratio\s*:\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?/i);
+  if (cssAspectMatch) {
+    const w = Number(cssAspectMatch[1]);
+    const h = cssAspectMatch[2] ? Number(cssAspectMatch[2]) : 1;
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return classifyAspectRatio(w, h);
+    }
+  }
+
+  // 4. Explicit stage/canvas dimensions >= 240px (prevents small icon false positives)
+  const canvasAttrMatch =
+    code.match(/<canvas\b[^>]*\bwidth\s*=\s*["']?(\d{3,4})["']?[^>]*\bheight\s*=\s*["']?(\d{3,4})["']?/i) ??
+    code.match(/<canvas\b[^>]*\bheight\s*=\s*["']?(\d{3,4})["']?[^>]*\bwidth\s*=\s*["']?(\d{3,4})["']?/i);
+  if (canvasAttrMatch) {
+    const isWidthFirst = /<canvas\b[^>]*\bwidth/i.test(canvasAttrMatch[0]);
+    const w = Number(isWidthFirst ? canvasAttrMatch[1] : canvasAttrMatch[2]);
+    const h = Number(isWidthFirst ? canvasAttrMatch[2] : canvasAttrMatch[1]);
+    if (w >= 240 && h >= 240) return classifyAspectRatio(w, h);
+  }
+
+  const pairPatterns: Array<{ re: RegExp; widthFirst: boolean }> = [
+    { re: /\bwidth\s*:\s*(\d{3,4})px[\s\S]{0,120}\bheight\s*:\s*(\d{3,4})px/i, widthFirst: true },
+    { re: /\bheight\s*:\s*(\d{3,4})px[\s\S]{0,120}\bwidth\s*:\s*(\d{3,4})px/i, widthFirst: false },
+    { re: /\bsetSize\s*\(\s*(\d{3,4})\s*,\s*(\d{3,4})\s*\)/i, widthFirst: true },
+    { re: /\bWIDTH\s*[:=]\s*(\d{3,4})[\s\S]{0,80}\bHEIGHT\s*[:=]\s*(\d{3,4})/i, widthFirst: true }
+  ];
+  for (const { re, widthFirst } of pairPatterns) {
+    const m = code.match(re);
+    if (m) {
+      const w = Number(widthFirst ? m[1] : m[2]);
+      const h = Number(widthFirst ? m[2] : m[1]);
+      if (w >= 240 && h >= 240) return classifyAspectRatio(w, h);
+    }
+  }
+
+  return null;
+}
+
+function matchOfflineCdnEntry(urlOrSrc: string) {
+  const clean = urlOrSrc.trim();
+  for (const entry of OFFLINE_CDN_MAP) {
+    if (entry.pattern.test(clean)) return entry;
+  }
+  return undefined;
+}
+
+function resolveGlobalForImportSpecifier(spec: string): string | null {
+  const clean = spec.trim();
+  if (/^three$/i.test(clean) || matchOfflineCdnEntry(clean)?.localPath === 'three.min.js') {
+    return 'window.THREE';
+  }
+  if (/^gsap$/i.test(clean) || matchOfflineCdnEntry(clean)?.localPath === 'gsap.min.js') {
+    return 'window.gsap';
+  }
+  return null;
+}
+
+function rewriteInlineEsmImports(html: string): string {
+  let out = html.replace(
+    /^([ \t]*)import\s+(?:(\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*)(?:\s*,\s*\{([^}]+)\})?|\{([^}]+)\})\s+from\s+(['"])([^'"]+)\5\s*;?/gm,
+    (
+      full,
+      indent: string,
+      mainSpec: string | undefined,
+      trailingNamed: string | undefined,
+      onlyNamed: string | undefined,
+      _q: string,
+      spec: string
+    ) => {
+      const targetGlobal = resolveGlobalForImportSpecifier(spec);
+      if (!targetGlobal) return full;
+      const statements: string[] = [];
+      if (mainSpec) {
+        const nsMatch = mainSpec.match(/^\*\s+as\s+([A-Za-z_$][\w$]*)$/);
+        const ident = nsMatch ? nsMatch[1] : mainSpec.trim();
+        statements.push(`${indent}const ${ident} = ${targetGlobal};`);
+      }
+      const namedRaw = trailingNamed || onlyNamed;
+      if (namedRaw) {
+        const mapped = namedRaw
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .map((part) => {
+            const asMatch = part.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+            return asMatch ? `${asMatch[1]}: ${asMatch[2]}` : part;
+          })
+          .join(', ');
+        if (mapped) {
+          statements.push(`${indent}const { ${mapped} } = ${targetGlobal};`);
+        }
+      }
+      return statements.join('\n') || full;
+    }
+  );
+  out = out.replace(
+    /^([ \t]*)import\s+(['"])([^'"]+)\2\s*;?/gm,
+    (full, indent: string, _q: string, spec: string) => {
+      const targetGlobal = resolveGlobalForImportSpecifier(spec);
+      return targetGlobal ? `${indent}/* offline global ${targetGlobal} */` : full;
+    }
+  );
+  return out;
+}
+
 export function isOfflineInterceptedUrl(url: string): boolean {
-  return OFFLINE_CDN_MAP.some((entry) => entry.pattern.test(url));
+  return Boolean(matchOfflineCdnEntry(url));
 }
 
 export function rewriteCdnToOfflineVendor(html: string, vendorOriginPrefix: string): string {
   const prefix = vendorOriginPrefix.endsWith('/') ? vendorOriginPrefix : `${vendorOriginPrefix}/`;
-  let out = html.replace(/https?:\/\/[^\s"'`)>]+/gi, (fullUrl) => {
-    for (const entry of OFFLINE_CDN_MAP) {
-      if (entry.pattern.test(fullUrl)) {
-        return `${prefix}${entry.localPath}`;
+  let out = rewriteInlineEsmImports(html);
+
+  out = out.replace(
+    /<script\b([^>]*?)\bsrc\s*=\s*(["'])([^"']+)\2([^>]*)>/gi,
+    (full, before: string, _q: string, srcVal: string, after: string) => {
+      const entry = matchOfflineCdnEntry(srcVal);
+      if (!entry) return full;
+      let attrs = `${before} ${after}`
+        .replace(/\s*\bintegrity\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\s*\bcrossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+        .replace(/\s*\bdefer\b(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+        .replace(/\s*\basync\b(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
+      if (entry.localPath === 'three.min.js' || entry.localPath === 'gsap.min.js') {
+        attrs = attrs.replace(/\s*\btype\s*=\s*(?:"module"|'module'|module\b)/gi, '');
       }
+      const cleanAttrs = attrs.replace(/\s+/g, ' ').trim();
+      return cleanAttrs
+        ? `<script ${cleanAttrs} src="${prefix}${entry.localPath}">`
+        : `<script src="${prefix}${entry.localPath}">`;
     }
-    return fullUrl;
+  );
+
+  out = out.replace(/https?:\/\/[^\s"'`)>]+/gi, (fullUrl) => {
+    const entry = matchOfflineCdnEntry(fullUrl);
+    return entry ? `${prefix}${entry.localPath}` : fullUrl;
   });
   out = out.replace(/(['"])\/vendor\/([^'"]+)\1/g, `$1${prefix}$2$1`);
   return out;
@@ -233,6 +402,39 @@ export function parseVariablesSchema(variablesJson: string): ProjectVariableSche
   }
 }
 
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function buildSandboxCspMeta(vendorPrefix: string): string {
+  let cspOrigin = "'self'";
+  try {
+    if (/^https?:\/\//i.test(vendorPrefix)) {
+      cspOrigin = new URL(vendorPrefix).origin;
+    }
+  } catch (err) {
+    console.warn('[HyperDroid] Invalid vendorOriginPrefix URL for CSP:', err);
+  }
+  const policy = [
+    `default-src 'self' blob: data: ${cspOrigin}`,
+    `script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ${cspOrigin}`,
+    `style-src 'self' 'unsafe-inline' blob: ${cspOrigin}`,
+    `img-src 'self' data: blob: https: http:`,
+    `media-src 'self' data: blob: ${cspOrigin}`,
+    `font-src 'self' data: blob: ${cspOrigin}`,
+    `connect-src 'self' blob: data: ${cspOrigin}`,
+    `object-src 'none'`,
+    `base-uri 'none'`,
+    `form-action 'none'`
+  ].join('; ');
+  return `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(policy)}" />`;
+}
+
 export function buildExecutableHtml(
   project: HyperProject,
   sandboxScript: string,
@@ -264,7 +466,8 @@ export function buildExecutableHtml(
   }
   for (const [k, v] of Object.entries(varsObject)) {
     const tokenRe = new RegExp(`\\{\\{\\s*${escapeRegExp(k)}\\s*\\}\\}`, 'g');
-    baseHtml = baseHtml.replace(tokenRe, String(v));
+    const escapedVal = escapeHtml(String(v));
+    baseHtml = baseHtml.replace(tokenRe, () => escapedVal);
   }
 
   const aliasMap: Record<string, string> = {};
@@ -302,8 +505,8 @@ window.__HYPERDROID_DURATION_SEC__ = ${safeDurationSec};
 `;
 
   const bootstrapScript = `<script data-hyperdroid-sandbox>
-${nativeBootFlags}window.__HYPER_VARS__ = ${JSON.stringify(varsObject)};
-window.__HYPER_MEDIA_MAP__ = ${JSON.stringify(aliasMap)};
+${nativeBootFlags}window.__HYPER_VARS__ = ${safeInlineJson(varsObject)};
+window.__HYPER_MEDIA_MAP__ = ${safeInlineJson(aliasMap)};
 ${sandboxScript}
 if (window.__HYPERDROID__) {
   window.__HYPERDROID__.setSeed(${Math.trunc(project.seed)});
@@ -314,7 +517,18 @@ if (window.__HYPERDROID__) {
 }
 </script>`;
 
+  const cspMeta = buildSandboxCspMeta(vendorPrefix);
   const offlineFontsLink = `<link rel="stylesheet" href="${vendorPrefix}offline-fonts.css" />`;
+  const hasThreeScript = /<script\b[^>]*\bsrc\s*=\s*["'][^"']*three\.min\.js(?:[?#][^"']*)?["']/i.test(baseHtml);
+  const hasGsapScript = /<script\b[^>]*\bsrc\s*=\s*["'][^"']*gsap\.min\.js(?:[?#][^"']*)?["']/i.test(baseHtml);
+  const autoVendorTags: string[] = [];
+  if (/\bTHREE\b/.test(baseHtml) && !hasThreeScript) {
+    autoVendorTags.push(`<script data-hyperdroid-vendor="three" src="${vendorPrefix}three.min.js"></script>`);
+  }
+  if (/\bgsap\b/i.test(baseHtml) && !hasGsapScript) {
+    autoVendorTags.push(`<script data-hyperdroid-vendor="gsap" src="${vendorPrefix}gsap.min.js"></script>`);
+  }
+  const autoVendorBlock = autoVendorTags.length > 0 ? `${autoVendorTags.join('\n')}\n` : '';
   const hasViewportMeta = /<meta\b[^>]*name\s*=\s*["']viewport["'][^>]*>/i.test(baseHtml);
   const viewportMeta = options.forNativeRender && !hasViewportMeta
     ? '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />\n'
@@ -323,15 +537,15 @@ if (window.__HYPERDROID__) {
   if (/<head[^>]*>/i.test(baseHtml)) {
     baseHtml = baseHtml.replace(
       /<head([^>]*)>/i,
-      `<head$1>\n${viewportMeta}${bootstrapScript}\n${offlineFontsLink}\n${transparentCss}`
+      `<head$1>\n${cspMeta}\n${viewportMeta}${bootstrapScript}\n${autoVendorBlock}${offlineFontsLink}\n${transparentCss}`
     );
   } else if (/<html[^>]*>/i.test(baseHtml)) {
     baseHtml = baseHtml.replace(
       /<html([^>]*)>/i,
-      `<html$1>\n<head>\n${viewportMeta}${bootstrapScript}\n${offlineFontsLink}\n${transparentCss}\n</head>`
+      `<html$1>\n<head>\n${cspMeta}\n${viewportMeta}${bootstrapScript}\n${autoVendorBlock}${offlineFontsLink}\n${transparentCss}\n</head>`
     );
   } else {
-    baseHtml = `<!doctype html><html><head>\n${viewportMeta}${bootstrapScript}\n${offlineFontsLink}\n${transparentCss}\n</head><body>${baseHtml}</body></html>`;
+    baseHtml = `<!doctype html><html><head>\n${cspMeta}\n${viewportMeta}${bootstrapScript}\n${autoVendorBlock}${offlineFontsLink}\n${transparentCss}\n</head><body>${baseHtml}</body></html>`;
   }
 
   return baseHtml;

@@ -424,7 +424,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       styleCss: extracted.styleCss,
       scriptJs: extracted.scriptJs,
       variablesJson: extracted.variablesJson,
-      aspectRatio: '9:16',
+      aspectRatio: extracted.suggestedAspectRatio ?? '9:16',
       fps: 30,
       durationSec: safeDur,
       seed: Math.floor(Math.random() * 900000) + 100000,

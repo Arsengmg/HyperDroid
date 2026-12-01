@@ -59,6 +59,33 @@ object CapabilityProber {
     }
 
     /**
+     * Aligns target width and height independently without ever swapping or inverting orientation
+     * (landscape w > h stays w > h; portrait h > w stays h > w; square 1:1 stays w == h when aligned).
+     */
+    @JvmStatic
+    fun normalizeTargetDimensions(
+        reqWidth: Int,
+        reqHeight: Int,
+        widthAlignment: Int = 2,
+        heightAlignment: Int = 2
+    ): Pair<Int, Int> {
+        val wStep = maxOf(2, widthAlignment)
+        val hStep = maxOf(2, heightAlignment)
+        var w = alignTo(reqWidth, wStep)
+        var h = alignTo(reqHeight, hStep)
+        if (reqWidth > reqHeight && w <= h) {
+            w = alignTo(h + wStep, wStep)
+        } else if (reqHeight > reqWidth && h <= w) {
+            h = alignTo(w + hStep, hStep)
+        }
+        return w to h
+    }
+
+    @JvmStatic
+    fun computeWebViewInitialScalePercent(spec: RenderViewportSpec): Int =
+        maxOf(100, (spec.dpr * 100f).roundToInt())
+
+    /**
      * Ranks encoders strictly prioritizing true hardware Codec2/vendor encoders
      * that support the requested geometry and frame rate cleanly.
      */
@@ -149,8 +176,7 @@ object CapabilityProber {
             val swOnly = isSoftwareCodec(info)
             val aliasFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isAlias else false
 
-            var alignedW = alignTo(reqWidth, 2)
-            var alignedH = alignTo(reqHeight, 2)
+            var (alignedW, alignedH) = normalizeTargetDimensions(reqWidth, reqHeight, 2, 2)
             var clampedBitrate = reqBitrateBps
             var supportsSizeAndRate = true
 
@@ -159,8 +185,9 @@ object CapabilityProber {
                 if (vCaps != null) {
                     val wAlign = maxOf(2, vCaps.widthAlignment)
                     val hAlign = maxOf(2, vCaps.heightAlignment)
-                    alignedW = alignTo(reqWidth, wAlign)
-                    alignedH = alignTo(reqHeight, hAlign)
+                    val normalized = normalizeTargetDimensions(reqWidth, reqHeight, wAlign, hAlign)
+                    alignedW = normalized.first
+                    alignedH = normalized.second
                     clampedBitrate = reqBitrateBps.coerceIn(vCaps.bitrateRange.lower, vCaps.bitrateRange.upper)
                     supportsSizeAndRate = vCaps.isSizeSupported(alignedW, alignedH) &&
                         vCaps.areSizeAndRateSupported(alignedW, alignedH, fps.toDouble())
@@ -194,12 +221,17 @@ object CapabilityProber {
         return results.sortedByDescending { it.score }
     }
 
-    fun resolveEncoderDimensions(reqWidth: Int, reqHeight: Int, mimeType: String): Pair<Int, Int> {
-        val best = selectAdaptiveEncoders(mimeType, reqWidth, reqHeight, 30, 12_000_000).firstOrNull()
+    fun resolveEncoderDimensions(
+        reqWidth: Int,
+        reqHeight: Int,
+        mimeType: String,
+        fps: Int = 30
+    ): Pair<Int, Int> {
+        val best = selectAdaptiveEncoders(mimeType, reqWidth, reqHeight, fps, 12_000_000).firstOrNull()
         if (best != null) {
             return best.alignedWidth to best.alignedHeight
         }
-        return alignTo(reqWidth, 2) to alignTo(reqHeight, 2)
+        return normalizeTargetDimensions(reqWidth, reqHeight, 2, 2)
     }
 
     fun probe(context: Context): DeviceCapabilitiesResult {
@@ -235,8 +267,13 @@ object CapabilityProber {
         )
     }
 
-    fun selectBestEncoderName(mimeType: String, preferHardware: Boolean = true): String? {
-        val candidates = selectAdaptiveEncoders(mimeType, 1080, 1920, 30, 12_000_000)
+    fun selectBestEncoderName(
+        mimeType: String,
+        preferHardware: Boolean = true,
+        reqWidth: Int = 1920,
+        reqHeight: Int = 1080
+    ): String? {
+        val candidates = selectAdaptiveEncoders(mimeType, reqWidth, reqHeight, 30, 12_000_000)
         return if (preferHardware) {
             candidates.firstOrNull()?.name
         } else {

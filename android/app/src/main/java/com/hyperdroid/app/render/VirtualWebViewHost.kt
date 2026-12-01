@@ -105,6 +105,11 @@ class VirtualWebViewHost(
                     pres.setContentView(wv, ViewGroup.LayoutParams(width, height))
                     pres.show()
                     pres.window?.setLayout(width, height)
+                    wv.measure(
+                        View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+                    )
+                    wv.layout(0, 0, width, height)
                     presentation = pres
                 } catch (presEx: Exception) {
                     Log.w("HyperDroidWebView", "Presentation failed, falling back to WindowManager: ${presEx.message}")
@@ -122,6 +127,11 @@ class VirtualWebViewHost(
                         android.graphics.PixelFormat.TRANSLUCENT
                     )
                     wm.addView(root, lp)
+                    wv.measure(
+                        View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+                    )
+                    wv.layout(0, 0, width, height)
                     fallbackWm = wm
                     fallbackRoot = root
                 }
@@ -142,7 +152,7 @@ class VirtualWebViewHost(
             setBackgroundColor(if (transparentOverlay) Color.TRANSPARENT else Color.parseColor("#0B0C0A"))
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
-            setInitialScale(0)
+            setInitialScale(CapabilityProber.computeWebViewInitialScalePercent(viewportSpec))
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -154,6 +164,7 @@ class VirtualWebViewHost(
                 allowUniversalAccessFromFileURLs = false
                 setGeolocationEnabled(false)
                 mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 useWideViewPort = true
                 loadWithOverviewMode = false
                 textZoom = 100
@@ -179,7 +190,7 @@ class VirtualWebViewHost(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (!pageLoadedLatch.isDone) {
+                    if (url != null && url.startsWith("https://appassets.androidplatform.net") && !pageLoadedLatch.isDone) {
                         pageLoadedLatch.complete(Unit)
                     }
                 }

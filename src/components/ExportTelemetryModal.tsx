@@ -27,8 +27,9 @@ export const ExportTelemetryModal: React.FC = () => {
   const setStatusBanner = useStudioStore((s) => s.setStatusBanner);
 
   const [presetId, setPresetId] = useState<RenderPresetId>('social-pro');
-  const [customWidth, setCustomWidth] = useState(1088);
-  const [customHeight, setCustomHeight] = useState(1920);
+  const initialDims = getPresetDimensions(project.aspectRatio, '1080p');
+  const [customWidth, setCustomWidth] = useState(initialDims.width);
+  const [customHeight, setCustomHeight] = useState(initialDims.height);
   const [customFps, setCustomFps] = useState(project.fps);
   const [bitrateMbps, setBitrateMbps] = useState(12);
   const [codec, setCodec] = useState<VideoCodecId>('h264');
@@ -36,6 +37,12 @@ export const ExportTelemetryModal: React.FC = () => {
   useEffect(() => {
     setCustomFps(project.fps);
   }, [project.id, project.fps]);
+
+  useEffect(() => {
+    const dims = getPresetDimensions(project.aspectRatio, '1080p');
+    setCustomWidth(dims.width);
+    setCustomHeight(dims.height);
+  }, [project.id, project.aspectRatio]);
 
   useEffect(() => {
     if (!open) return;
@@ -86,10 +93,11 @@ export const ExportTelemetryModal: React.FC = () => {
         motionBlur: project.motionBlur
       };
     }
+    const defaultDims = getPresetDimensions(project.aspectRatio, '1080p');
     return {
       presetId: 'custom-pro',
-      width: customWidth,
-      height: customHeight,
+      width: Math.max(160, Math.min(3840, Math.round(customWidth || defaultDims.width))),
+      height: Math.max(160, Math.min(3840, Math.round(customHeight || defaultDims.height))),
       fps: customFps,
       durationSec: project.durationSec,
       bitrateMbps,

@@ -1,6 +1,11 @@
 import { buildExecutableHtml } from '../engine/aiCodeNormalizer';
 import { HYPER_SANDBOX_SCRIPT } from '../engine/hyperSandbox';
-import { isAndroidNative, saveNativeImagePng } from '../engine/nativeBridge';
+import {
+  captureNativeFramePng,
+  isAndroidNative,
+  type NativeFrameCapturePayload
+} from '../engine/nativeBridge';
+import { getPresetDimensions } from '../engine/preflightAudit';
 import type { AspectRatioId, HyperProject } from '../types/project';
 
 export interface SnapshotResult {
@@ -13,16 +18,46 @@ export interface SnapshotResult {
 }
 
 export function getSnapshotDimensions(aspectRatio: AspectRatioId): { width: number; height: number } {
-  switch (aspectRatio) {
-    case '9:16':
-      return { width: 1080, height: 1920 };
-    case '16:9':
-      return { width: 1920, height: 1080 };
-    case '21:9':
-      return { width: 1920, height: 816 };
-    case '1:1':
-      return { width: 1080, height: 1080 };
-  }
+  return getPresetDimensions(aspectRatio, '1080p');
+}
+
+function buildSnapshotFileName(projectName: string, currentTimeSec: number): string {
+  const cleanBase = projectName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'HyperDroid';
+  const safeSec = Number.isFinite(currentTimeSec) ? Math.max(0, currentTimeSec) : 0;
+  const timeTag = safeSec.toFixed(2).replace('.', '_');
+  return `${cleanBase}_${timeTag}s.png`;
+}
+
+export function buildNativeFrameCapturePayload(
+  project: HyperProject,
+  currentTimeSec: number
+): NativeFrameCapturePayload {
+  const { width, height } = getSnapshotDimensions(project.aspectRatio);
+  const safeDuration = Number.isFinite(project.durationSec) && project.durationSec >= 0.5 ? project.durationSec : 10;
+  const safeTimeSec = Number.isFinite(currentTimeSec)
+    ? Math.max(0, Math.min(safeDuration, currentTimeSec))
+    : 0;
+  const htmlContent = buildExecutableHtml(project, HYPER_SANDBOX_SCRIPT, {
+    forNativeRender: true,
+    vendorOriginPrefix: 'https://appassets.androidplatform.net/vendor/'
+  });
+
+  return {
+    htmlContent,
+    currentTimeSec: safeTimeSec,
+    width,
+    height,
+    aspectRatio: project.aspectRatio,
+    fps: Math.max(1, Math.min(60, Math.round(project.fps || 30))),
+    durationSec: safeDuration,
+    transparentOverlay: Boolean(project.transparentOverlay),
+    fileName: buildSnapshotFileName(project.name, safeTimeSec),
+    mediaAliases: project.mediaAliases.map((m) => ({
+      alias: m.alias,
+      uri: m.uri,
+      kind: m.kind
+    }))
+  };
 }
 
 function drawCoverVideo(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, outW: number, outH: number): void {
@@ -62,21 +97,48 @@ function loadImageFromSvgMarkup(svgMarkup: string): Promise<HTMLImageElement> {
   });
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string' && reader.result.length > 0) {
-        resolve(reader.result);
-      } else {
-        reject(new Error('Gagal mengonversi Blob PNG ke Base64.'));
-      }
-    };
-    reader.onerror = () => {
-      reject(new Error(`Gagal membaca Blob PNG: ${reader.error?.message || 'FileReader error'}`));
-    };
-    reader.readAsDataURL(blob);
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  if (canvas.width <= 0 || canvas.height <= 0) {
+    return Promise.reject(new Error(`Ukuran kanvas snapshot tidak valid (${canvas.width}x${canvas.height}).`));
+  }
+  return new Promise<Blob>((resolve, reject) => {
+    try {
+      canvas.toBlob(
+        (b) => {
+          if (b && b.size > 0) resolve(b);
+          else reject(new Error('Canvas menghasilkan file PNG kosong (tainted atau belum siap).'));
+        },
+        'image/png',
+        1.0
+      );
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
+}
+
+function drawLiveCanvases(
+  ctx: CanvasRenderingContext2D,
+  iframeDoc: Document,
+  viewW: number,
+  viewH: number,
+  outW: number,
+  outH: number
+): number {
+  let drawn = 0;
+  const liveCanvases = Array.from(iframeDoc.querySelectorAll('canvas'));
+  for (const c of liveCanvases) {
+    if (c.width <= 0 || c.height <= 0) continue;
+    const r = c.getBoundingClientRect();
+    const sx = (r.left / viewW) * outW;
+    const sy = (r.top / viewH) * outH;
+    const sw = ((r.width || viewW) / viewW) * outW;
+    const sh = ((r.height || viewH) / viewH) * outH;
+    if (sw <= 0 || sh <= 0) continue;
+    ctx.drawImage(c, sx, sy, sw, sh);
+    drawn++;
+  }
+  return drawn;
 }
 
 function inlineSafeCanvasBackdrops(clonedDoc: Document, origDoc: Document): void {
@@ -239,15 +301,43 @@ export async function capturePreviewFramePng(
   project: HyperProject,
   currentTimeSec: number
 ): Promise<SnapshotResult> {
+  if (isAndroidNative()) {
+    const payload = buildNativeFrameCapturePayload(project, currentTimeSec);
+    const nativeRes = await captureNativeFramePng(payload);
+    if (!nativeRes || !nativeRes.saved) {
+      throw new Error('Bridge Android gagal menangkap & menyimpan frame PNG ke MediaStore.');
+    }
+    return {
+      fileName: nativeRes.fileName || payload.fileName,
+      width: nativeRes.width || payload.width,
+      height: nativeRes.height || payload.height,
+      shared: false,
+      savedPath: nativeRes.displayPath,
+      contentUri: nativeRes.contentUri
+    };
+  }
+
   if (typeof document === 'undefined') {
     throw new Error('Snapshot PNG hanya tersedia pada lingkungan browser/WebView aktif.');
   }
 
   const { width, height } = getSnapshotDimensions(project.aspectRatio);
+  if (width <= 0 || height <= 0) {
+    throw new Error(`Dimensi snapshot tidak valid (${width}x${height}).`);
+  }
   let tempCleanup: (() => void) | null = null;
   let iframe = document.querySelector<HTMLIFrameElement>('iframe.canvas-iframe');
+  let canAccessLiveIframe = false;
+  if (iframe) {
+    try {
+      canAccessLiveIframe = Boolean(iframe.contentDocument && iframe.contentWindow);
+    } catch (err) {
+      console.warn('[HyperDroid PNG] Iframe preview terisolasi sandbox, memakai offscreen frame:', err);
+      canAccessLiveIframe = false;
+    }
+  }
 
-  if (!iframe || !iframe.contentDocument || !iframe.contentWindow) {
+  if (!iframe || !canAccessLiveIframe) {
     const tmp = await renderInTemporaryIframe(project, currentTimeSec, width, height);
     iframe = tmp.iframe;
     tempCleanup = tmp.cleanup;
@@ -258,32 +348,32 @@ export async function capturePreviewFramePng(
       throw new Error('Dokumen preview tidak tersedia untuk snapshot PNG.');
     }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Gagal membuat konteks Canvas 2D untuk snapshot PNG.');
-    }
-
     const iframeDoc = iframe.contentDocument;
     const iframeWin = iframe.contentWindow;
     const docBg = resolveDocumentBackground(iframeDoc, iframeWin);
-
-    ctx.fillStyle = docBg || '#07080B';
-    ctx.fillRect(0, 0, width, height);
-
     const bgVideo = document.querySelector<HTMLVideoElement>('video.canvas-bg-video');
-    if (bgVideo && project.transparentOverlay && bgVideo.readyState >= 2) {
-      try {
-        drawCoverVideo(ctx, bgVideo, width, height);
-      } catch (err) {
-        console.warn('[HyperDroid PNG] Gagal menggambar video latar ke snapshot:', err);
-      }
-    }
-
     const viewW = Math.max(1, iframeWin.innerWidth || iframe.clientWidth || width);
     const viewH = Math.max(1, iframeWin.innerHeight || iframe.clientHeight || height);
+
+    const prepareBaseCanvas = () => {
+      const target = document.createElement('canvas');
+      target.width = width;
+      target.height = height;
+      const targetCtx = target.getContext('2d');
+      if (!targetCtx) {
+        throw new Error('Gagal membuat konteks Canvas 2D untuk snapshot PNG.');
+      }
+      targetCtx.fillStyle = docBg || '#07080B';
+      targetCtx.fillRect(0, 0, width, height);
+      if (bgVideo && project.transparentOverlay && bgVideo.readyState >= 2) {
+        try {
+          drawCoverVideo(targetCtx, bgVideo, width, height);
+        } catch (err) {
+          console.warn('[HyperDroid PNG] Gagal menggambar video latar ke snapshot:', err);
+        }
+      }
+      return { target, targetCtx };
+    };
 
     const clonedRoot = iframeDoc.documentElement.cloneNode(true) as HTMLElement;
     clonedRoot.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
@@ -300,57 +390,24 @@ export async function capturePreviewFramePng(
     <foreignObject width="100%" height="100%">${serializedHtml}</foreignObject>
   </svg>`;
 
+    let blob: Blob;
     try {
+      const { target, targetCtx } = prepareBaseCanvas();
       const domImg = await loadImageFromSvgMarkup(svgMarkup);
-      ctx.drawImage(domImg, 0, 0, width, height);
-    } catch (svgErr) {
-      console.warn('[HyperDroid PNG] Fallback compositing elemen canvas langsung:', svgErr);
-      const liveCanvases = Array.from(iframeDoc.querySelectorAll('canvas'));
-      if (liveCanvases.length === 0) {
-        throw new Error(
-          `Gagal menangkap frame preview sebagai PNG: ${svgErr instanceof Error ? svgErr.message : String(svgErr)}`
-        );
+      targetCtx.drawImage(domImg, 0, 0, width, height);
+      blob = await canvasToPngBlob(target);
+    } catch (svgOrTaintErr) {
+      console.warn('[HyperDroid PNG] Fallback compositing elemen canvas langsung:', svgOrTaintErr);
+      const { target: fallbackCanvas, targetCtx: fallbackCtx } = prepareBaseCanvas();
+      const drawn = drawLiveCanvases(fallbackCtx, iframeDoc, viewW, viewH, width, height);
+      if (drawn === 0) {
+        const msg = svgOrTaintErr instanceof Error ? svgOrTaintErr.message : String(svgOrTaintErr);
+        throw new Error(`Gagal mengekspor frame preview sebagai PNG: ${msg}`);
       }
-      for (const c of liveCanvases) {
-        const r = c.getBoundingClientRect();
-        const sx = (r.left / viewW) * width;
-        const sy = (r.top / viewH) * height;
-        const sw = ((r.width || viewW) / viewW) * width;
-        const sh = ((r.height || viewH) / viewH) * height;
-        ctx.drawImage(c, sx, sy, sw, sh);
-      }
+      blob = await canvasToPngBlob(fallbackCanvas);
     }
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => {
-          if (b && b.size > 0) resolve(b);
-          else reject(new Error('Canvas menghasilkan file PNG kosong (tainted atau belum siap).'));
-        },
-        'image/png',
-        1.0
-      );
-    });
-
-    const cleanBase = project.name.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'HyperDroid';
-    const timeTag = currentTimeSec.toFixed(2).replace('.', '_');
-    const fileName = `${cleanBase}_${timeTag}s.png`;
-
-    if (isAndroidNative()) {
-      const dataUrl = await blobToDataUrl(blob);
-      const nativeRes = await saveNativeImagePng(dataUrl, fileName);
-      if (!nativeRes || !nativeRes.saved) {
-        throw new Error('Bridge Android gagal menyimpan gambar PNG ke MediaStore.');
-      }
-      return {
-        fileName,
-        width,
-        height,
-        shared: false,
-        savedPath: nativeRes.displayPath,
-        contentUri: nativeRes.contentUri
-      };
-    }
+    const fileName = buildSnapshotFileName(project.name, currentTimeSec);
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File !== 'undefined') {
       try {

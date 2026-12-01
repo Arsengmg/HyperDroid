@@ -1,11 +1,39 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type {
+  AspectRatioId,
   DeviceCapabilities,
   HyperProject,
   RenderConfig,
   RenderTelemetry,
   WifiServerState
 } from '../types/project';
+
+export interface NativeFrameCapturePayload {
+  htmlContent: string;
+  currentTimeSec: number;
+  width: number;
+  height: number;
+  aspectRatio: AspectRatioId;
+  fps: number;
+  durationSec: number;
+  transparentOverlay: boolean;
+  fileName: string;
+  mediaAliases: Array<{
+    alias: string;
+    uri: string;
+    kind: string;
+  }>;
+}
+
+export interface NativeFrameCaptureResult {
+  saved: boolean;
+  fileName: string;
+  contentUri: string;
+  displayPath: string;
+  width: number;
+  height: number;
+  byteSize: number;
+}
 
 export interface HyperRenderPluginInterface {
   probeCapabilities(): Promise<DeviceCapabilities>;
@@ -41,6 +69,7 @@ export interface HyperRenderPluginInterface {
     base64Data: string;
     fileName: string;
   }): Promise<{ saved: boolean; contentUri: string; displayPath: string; byteSize: number }>;
+  captureFramePng(options: NativeFrameCapturePayload): Promise<NativeFrameCaptureResult>;
   addListener(
     eventName: 'renderTelemetry',
     listenerFunc: (telemetry: RenderTelemetry) => void
@@ -181,4 +210,11 @@ export async function saveNativeImagePng(
 ): Promise<{ saved: boolean; contentUri: string; displayPath: string; byteSize: number } | null> {
   if (!isAndroidNative()) return null;
   return HyperRenderNative.saveImagePng({ base64Data, fileName });
+}
+
+export async function captureNativeFramePng(
+  payload: NativeFrameCapturePayload
+): Promise<NativeFrameCaptureResult | null> {
+  if (!isAndroidNative()) return null;
+  return HyperRenderNative.captureFramePng(payload);
 }

@@ -65,7 +65,10 @@ export const CanvasStage: React.FC = () => {
 
   const srcDoc = useMemo(() => {
     void previewRevision;
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const origin =
+      typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : '';
     const baseProj = selectActiveProject(useStudioStore.getState());
     return buildExecutableHtml(
       {
@@ -85,7 +88,7 @@ export const CanvasStage: React.FC = () => {
       HYPER_SANDBOX_SCRIPT,
       {
         forNativeRender: false,
-        vendorOriginPrefix: `${origin}/vendor/`
+        vendorOriginPrefix: origin ? `${origin}/vendor/` : '/vendor/'
       }
     );
   }, [
@@ -334,7 +337,7 @@ export const CanvasStage: React.FC = () => {
             key={`${project.id}-${previewRevision}`}
             title={`HyperDroid Stage ${project.name}`}
             className="canvas-iframe"
-            sandbox="allow-scripts allow-same-origin"
+            sandbox="allow-scripts"
             srcDoc={srcDoc}
             onLoad={syncIframeImmediate}
           />

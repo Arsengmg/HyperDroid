@@ -72,8 +72,9 @@ export const PresetsExportScreen: React.FC = () => {
   const [presetId, setPresetId] = useState<RenderPresetId>(() =>
     project.fps === 60 ? 'social-pro-60' : 'social-pro'
   );
-  const [customWidth, setCustomWidth] = useState(1080);
-  const [customHeight, setCustomHeight] = useState(1920);
+  const initialDims = getPresetDimensions(project.aspectRatio, '1080p');
+  const [customWidth, setCustomWidth] = useState(initialDims.width);
+  const [customHeight, setCustomHeight] = useState(initialDims.height);
   const [customFps, setCustomFps] = useState(project.fps);
   const [bitrateMbps, setBitrateMbps] = useState(12);
   const [codec, setCodec] = useState<VideoCodecId>('h264');
@@ -87,6 +88,12 @@ export const PresetsExportScreen: React.FC = () => {
       return project.fps === 60 ? 'social-pro-60' : 'social-pro';
     });
   }, [project.id, project.fps]);
+
+  useEffect(() => {
+    const dims = getPresetDimensions(project.aspectRatio, '1080p');
+    setCustomWidth(dims.width);
+    setCustomHeight(dims.height);
+  }, [project.id, project.aspectRatio]);
 
   function selectPreset(nextPreset: RenderPresetId) {
     setPresetId(nextPreset);
@@ -143,10 +150,11 @@ export const PresetsExportScreen: React.FC = () => {
         monoSum
       };
     }
+    const defaultDims = getPresetDimensions(project.aspectRatio, '1080p');
     return {
       presetId: 'custom-pro',
-      width: Math.max(160, Math.min(3840, Math.round(customWidth || 1080))),
-      height: Math.max(160, Math.min(3840, Math.round(customHeight || 1920))),
+      width: Math.max(160, Math.min(3840, Math.round(customWidth || defaultDims.width))),
+      height: Math.max(160, Math.min(3840, Math.round(customHeight || defaultDims.height))),
       fps: Math.max(1, Math.min(60, Math.round(customFps || 30))),
       durationSec: project.durationSec,
       bitrateMbps: Math.max(2, Math.min(60, Math.round(bitrateMbps || 12))),

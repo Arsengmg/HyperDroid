@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, afterEach } from 'vitest';
 import JSZip from 'jszip';
-import { extractAiResponseCode } from '../aiCodeNormalizer';
+import { buildExecutableHtml, extractAiResponseCode } from '../aiCodeNormalizer';
+import { HYPER_SANDBOX_SCRIPT } from '../hyperSandbox';
+import { discoverGeminiModels, generateWithFallbackQueue } from '../../services/geminiClient';
 import { importProjectZip, isUnsafeZipPath } from '../zipImporter';
 import { runPreflightAudit } from '../preflightAudit';
 import { splitClipInHtml, patchClipTimingInHtml } from '../hyperframesContract';
@@ -104,5 +106,73 @@ describe('Security & Edge-Case Hardening', () => {
     expect(report.canRender).toBe(true);
     const alignIssue = report.issues.find((i) => i.code === 'ALIGN_16');
     expect(alignIssue?.severity).toBe('warn');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('escapes script breakout characters in inline JSON and injects restrictive CSP meta', () => {
+    const project = {
+      ...STARTER_TEMPLATES[0],
+      variablesJson: JSON.stringify({ headline: '</script><script>alert(1)</script>' }),
+      mediaAliases: [
+        {
+          id: 'm1',
+          alias: './a</script>.mp3',
+          fileName: 'a.mp3',
+          kind: 'audio-bgm' as const,
+          mimeType: 'audio/mpeg',
+          sizeBytes: 100,
+          uri: 'content://com.android.providers.media.documents/document/audio%3A1'
+        }
+      ]
+    };
+
+    const html = buildExecutableHtml(project, HYPER_SANDBOX_SCRIPT, {
+      forNativeRender: false,
+      vendorOriginPrefix: 'https://localhost/vendor/'
+    });
+    expect(html).toContain('http-equiv="Content-Security-Policy"');
+    expect(html).toContain("connect-src 'self' blob: data: https://localhost");
+    expect(html).not.toContain('</script><script>alert(1)</script>');
+    expect(html).toContain('\\u003c/script\\u003e');
+  });
+
+  it('sends Gemini API key in x-goog-api-key header instead of URL query string', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        models: [
+          {
+            name: 'models/gemini-2.5-flash',
+            displayName: 'Gemini 2.5 Flash',
+            supportedGenerationMethods: ['generateContent']
+          }
+        ],
+        candidates: [{ content: { parts: [{ text: '<html></html>' }] } }],
+        usageMetadata: { totalTokenCount: 10 }
+      })
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await discoverGeminiModels('  demo-header-secret-key  ');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [modelsUrl, modelsInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(modelsUrl).not.toContain('key=');
+    expect(modelsUrl).not.toContain('demo-header-secret-key');
+    expect((modelsInit.headers as Record<string, string>)['x-goog-api-key']).toBe('demo-header-secret-key');
+
+    await generateWithFallbackQueue({
+      apiKey: 'demo-header-secret-key',
+      modelQueue: ['gemini-2.5-flash'],
+      systemInstruction: 'sys',
+      userPrompt: 'usr'
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [genUrl, genInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(genUrl).not.toContain('key=');
+    expect(genUrl).not.toContain('demo-header-secret-key');
+    expect((genInit.headers as Record<string, string>)['x-goog-api-key']).toBe('demo-header-secret-key');
   });
 });

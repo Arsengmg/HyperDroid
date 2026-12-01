@@ -6,11 +6,17 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.media.Image
+import android.media.ImageReader
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -25,17 +31,26 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.hyperdroid.app.render.CapabilityProber
+import com.hyperdroid.app.render.OfflineCdnAssetHandler
+import com.hyperdroid.app.render.VirtualWebViewHost
 import com.hyperdroid.app.service.RenderForegroundService
 import com.hyperdroid.app.service.RenderTelemetrySnapshot
 import com.hyperdroid.app.service.WifiSyncReceiver
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @CapacitorPlugin(name = "HyperRender")
 class HyperRenderPlugin : Plugin() {
 
     private var wifiReceiver: WifiSyncReceiver? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val sessionPickedMediaUris = ConcurrentHashMap.newKeySet<String>()
 
     override fun load() {
         super.load()
@@ -109,13 +124,23 @@ class HyperRenderPlugin : Plugin() {
             return call.reject("Render durationSec must be >= 0.5")
         }
 
-        val aliases = call.getArray("mediaAliases") ?: JSArray()
+        val rawAliases = call.getArray("mediaAliases") ?: JSArray()
+        val sanitizedAliases = JSArray()
+        for (i in 0 until rawAliases.length()) {
+            val item = rawAliases.optJSONObject(i) ?: continue
+            val uriStr = item.optString("uri", "")
+            if (uriStr.isNotBlank() && !isAuthorizedMediaUri(uriStr)) {
+                Log.w("HyperDroidPlugin", "Blocked unauthorized media URI in startRender: $uriStr")
+                continue
+            }
+            sanitizedAliases.put(item)
+        }
 
         val payload = JSObject().apply {
             put("jobId", jobId)
             put("htmlContent", htmlContent)
             put("config", config)
-            put("mediaAliases", aliases)
+            put("mediaAliases", sanitizedAliases)
         }
 
         ioExecutor.execute {
@@ -223,6 +248,7 @@ class HyperRenderPlugin : Plugin() {
             call.resolve(JSObject().apply { put("cancelled", true) })
             return
         }
+        sessionPickedMediaUris.add(uri.toString())
 
         try {
             context.contentResolver.takePersistableUriPermission(
@@ -309,10 +335,7 @@ class HyperRenderPlugin : Plugin() {
             return call.reject("PNG payload exceeds maximum safe size (45 MB)")
         }
 
-        val rawFileName = (call.getString("fileName") ?: "HyperDroid_Frame.png").trim()
-        val sanitizedBase = Regex("[^A-Za-z0-9._-]").replace(rawFileName, "_").replace(Regex("^\\.+"), "")
-        val trimmedBase = (sanitizedBase.ifEmpty { "HyperDroid_Frame" }).take(100)
-        val safeName = if (trimmedBase.lowercase().endsWith(".png")) trimmedBase else "${trimmedBase.removeSuffix(".")}.png"
+        val safeName = sanitizePngFileName(call.getString("fileName"))
 
         ioExecutor.execute {
             try {
@@ -326,71 +349,285 @@ class HyperRenderPlugin : Plugin() {
                     call.reject("Invalid PNG image payload")
                     return@execute
                 }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val resolver = context.contentResolver
-                    val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
-                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/HyperDroid")
-                        put(MediaStore.Images.Media.IS_PENDING, 1)
-                    }
-                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                        ?: run {
-                            call.reject("MediaStore gagal membuat file PNG di Pictures/HyperDroid")
-                            return@execute
-                        }
-                    try {
-                        resolver.openOutputStream(uri)?.use { out ->
-                            out.write(bytes)
-                            out.flush()
-                        } ?: run {
-                            resolver.delete(uri, null, null)
-                            call.reject("Gagal membuka stream output MediaStore untuk PNG")
-                            return@execute
-                        }
-                        val publish = ContentValues().apply {
-                            put(MediaStore.Images.Media.IS_PENDING, 0)
-                        }
-                        resolver.update(uri, publish, null, null)
-                        call.resolve(JSObject().apply {
-                            put("saved", true)
-                            put("contentUri", uri.toString())
-                            put("displayPath", "Pictures/HyperDroid/$safeName")
-                            put("byteSize", bytes.size)
-                        })
-                    } catch (writeEx: Exception) {
-                        try {
-                            resolver.delete(uri, null, null)
-                        } catch (cleanupEx: Exception) {
-                            Log.w("HyperDroidPlugin", "Failed cleaning pending MediaStore PNG row: ${cleanupEx.message}")
-                        }
-                        call.reject("Gagal menulis PNG ke MediaStore: ${writeEx.message}")
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "HyperDroid")
-                    val targetDir = if (publicDir.exists() || publicDir.mkdirs()) {
-                        publicDir
-                    } else {
-                        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "HyperDroid")
-                        if (!fallbackDir.exists()) fallbackDir.mkdirs()
-                        fallbackDir
-                    }
-                    val target = File(targetDir, safeName)
-                    target.writeBytes(bytes)
-                    MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("image/png"), null)
-                    call.resolve(JSObject().apply {
-                        put("saved", true)
-                        put("contentUri", Uri.fromFile(target).toString())
-                        put("displayPath", target.absolutePath)
-                        put("byteSize", bytes.size)
-                    })
-                }
+                val (contentUri, displayPath, byteSize) = writePngBytesToMediaStore(bytes, safeName)
+                call.resolve(JSObject().apply {
+                    put("saved", true)
+                    put("contentUri", contentUri)
+                    put("displayPath", displayPath)
+                    put("byteSize", byteSize)
+                })
             } catch (ex: Exception) {
                 Log.e("HyperDroidPlugin", "saveImagePng failed: ${ex.message}", ex)
                 call.reject("Gagal menyimpan gambar PNG: ${ex.message}")
             }
+        }
+    }
+
+    @PluginMethod
+    fun captureFramePng(call: PluginCall) {
+        val htmlContent = call.getString("htmlContent") ?: return call.reject("Missing htmlContent")
+        if (htmlContent.isBlank()) return call.reject("htmlContent cannot be empty")
+
+        val reqW = call.getInt("width", 0) ?: 0
+        val reqH = call.getInt("height", 0) ?: 0
+        val (width, height) = validateSnapshotDimensions(reqW, reqH)
+            ?: return call.reject("Snapshot dimensions out of range (16..4096)")
+
+        val rawTimeSec = call.getDouble("currentTimeSec", 0.0) ?: 0.0
+        if (!rawTimeSec.isFinite() || rawTimeSec < 0.0) {
+            return call.reject("Snapshot currentTimeSec must be finite and >= 0")
+        }
+        val fps = call.getInt("fps", 30) ?: 30
+        if (fps !in 1..60) {
+            return call.reject("Snapshot fps must be between 1 and 60")
+        }
+        val durationSec = call.getDouble("durationSec", 10.0) ?: 10.0
+        if (!durationSec.isFinite() || durationSec < 0.5) {
+            return call.reject("Snapshot durationSec must be >= 0.5")
+        }
+
+        val transparentOverlay = call.getBoolean("transparentOverlay", false) ?: false
+        val safeName = sanitizePngFileName(call.getString("fileName"))
+
+        val aliasesArr = call.getArray("mediaAliases") ?: JSArray()
+        val aliasMap = HashMap<String, String>()
+        for (i in 0 until aliasesArr.length()) {
+            val item = aliasesArr.optJSONObject(i) ?: continue
+            val alias = item.optString("alias", "")
+            val uriStr = item.optString("uri", "")
+            if (alias.isNotBlank() && uriStr.isNotBlank()) {
+                if (!isAuthorizedMediaUri(uriStr)) {
+                    Log.w("HyperDroidPlugin", "Blocked unauthorized media URI in captureFramePng: $uriStr")
+                    continue
+                }
+                aliasMap[alias] = uriStr
+                if (alias.startsWith("./")) aliasMap[alias.removePrefix("./")] = uriStr
+            }
+        }
+
+        ioExecutor.execute {
+            var readerThread: HandlerThread? = null
+            var imageReader: ImageReader? = null
+            var webHost: VirtualWebViewHost? = null
+            var acquiredImage: Image? = null
+            var paddedBitmap: Bitmap? = null
+            var finalBitmap: Bitmap? = null
+
+            try {
+                val viewportSpec = CapabilityProber.computeRenderViewportSpec(width, height)
+                val assetHandler = OfflineCdnAssetHandler(context, htmlContent, aliasMap)
+                val crashed = AtomicBoolean(false)
+
+                readerThread = HandlerThread("HyperDroidPngCapture").apply { start() }
+                val readerHandler = Handler(readerThread.looper)
+                imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+
+                val frameLatchRef = AtomicReference<CountDownLatch?>(null)
+                imageReader.setOnImageAvailableListener({
+                    frameLatchRef.get()?.countDown()
+                }, readerHandler)
+
+                webHost = VirtualWebViewHost(
+                    context = context,
+                    viewportSpec = viewportSpec,
+                    surface = imageReader.surface,
+                    transparentOverlay = transparentOverlay,
+                    assetHandler = assetHandler,
+                    onRenderProcessCrash = { crashed.set(true) }
+                )
+                webHost.initializeSync(timeoutMs = 15_000L)
+                if (crashed.get()) error("WebView renderer crashed during PNG snapshot initialization")
+
+                val seekLatch = CountDownLatch(1)
+                frameLatchRef.set(seekLatch)
+                webHost.renderAndAwaitCompositor(
+                    frameIndex = 0,
+                    timeSec = rawTimeSec,
+                    frameId = 1L,
+                    isPrimaryFrame = true
+                )
+                seekLatch.await(1_500L, TimeUnit.MILLISECONDS)
+
+                acquiredImage = imageReader.acquireLatestImage()
+                if (acquiredImage == null && !crashed.get()) {
+                    val retryLatch = CountDownLatch(1)
+                    frameLatchRef.set(retryLatch)
+                    webHost.renderAndAwaitCompositor(
+                        frameIndex = 1,
+                        timeSec = rawTimeSec,
+                        frameId = 2L,
+                        isPrimaryFrame = true
+                    )
+                    retryLatch.await(1_500L, TimeUnit.MILLISECONDS)
+                    acquiredImage = imageReader.acquireLatestImage()
+                }
+
+                val frameImg = acquiredImage
+                    ?: error(webHost.lastJsError ?: "WebView did not produce a frame for PNG snapshot")
+
+                val plane = frameImg.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * width
+                val paddedWidth = width + if (pixelStride > 0) rowPadding / pixelStride else 0
+
+                paddedBitmap = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+                paddedBitmap.copyPixelsFromBuffer(buffer)
+                finalBitmap = if (paddedWidth == width) {
+                    paddedBitmap
+                } else {
+                    Bitmap.createBitmap(paddedBitmap, 0, 0, width, height)
+                }
+
+                val bos = ByteArrayOutputStream()
+                if (!finalBitmap.compress(Bitmap.CompressFormat.PNG, 100, bos)) {
+                    error("Failed compressing captured frame into PNG")
+                }
+                val pngBytes = bos.toByteArray()
+                val (contentUri, displayPath, byteSize) = writePngBytesToMediaStore(pngBytes, safeName)
+
+                call.resolve(JSObject().apply {
+                    put("saved", true)
+                    put("fileName", safeName)
+                    put("contentUri", contentUri)
+                    put("displayPath", displayPath)
+                    put("width", width)
+                    put("height", height)
+                    put("byteSize", byteSize)
+                })
+            } catch (ex: Exception) {
+                Log.e("HyperDroidPlugin", "captureFramePng failed: ${ex.message}", ex)
+                call.reject("Gagal menangkap & menyimpan frame PNG: ${ex.message}")
+            } finally {
+                try {
+                    acquiredImage?.close()
+                } catch (e: Exception) {
+                    Log.w("HyperDroidPlugin", "acquiredImage close warn: ${e.message}")
+                }
+                try {
+                    if (finalBitmap != null && finalBitmap !== paddedBitmap && !finalBitmap.isRecycled) {
+                        finalBitmap.recycle()
+                    }
+                } catch (e: Exception) {
+                    Log.w("HyperDroidPlugin", "finalBitmap recycle warn: ${e.message}")
+                }
+                try {
+                    if (paddedBitmap != null && !paddedBitmap.isRecycled) {
+                        paddedBitmap.recycle()
+                    }
+                } catch (e: Exception) {
+                    Log.w("HyperDroidPlugin", "paddedBitmap recycle warn: ${e.message}")
+                }
+                try {
+                    webHost?.release()
+                } catch (e: Exception) {
+                    Log.w("HyperDroidPlugin", "capture webHost release warn: ${e.message}")
+                }
+                try {
+                    imageReader?.close()
+                } catch (e: Exception) {
+                    Log.w("HyperDroidPlugin", "imageReader close warn: ${e.message}")
+                }
+                try {
+                    readerThread?.quitSafely()
+                } catch (e: Exception) {
+                    Log.w("HyperDroidPlugin", "readerThread quit warn: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun writePngBytesToMediaStore(bytes: ByteArray, safeName: String): Triple<String, String, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/HyperDroid")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("MediaStore gagal membuat file PNG di Pictures/HyperDroid")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: error("Gagal membuka stream output MediaStore untuk PNG")
+
+                val publish = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, publish, null, null)
+                return Triple(uri.toString(), "Pictures/HyperDroid/$safeName", bytes.size)
+            } catch (writeEx: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (cleanupEx: Exception) {
+                    Log.w("HyperDroidPlugin", "Failed cleaning pending MediaStore PNG row: ${cleanupEx.message}")
+                }
+                throw writeEx
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "HyperDroid")
+            val targetDir = if (publicDir.exists() || publicDir.mkdirs()) {
+                publicDir
+            } else {
+                val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "HyperDroid")
+                if (!fallbackDir.exists()) fallbackDir.mkdirs()
+                fallbackDir
+            }
+            val target = File(targetDir, safeName)
+            target.writeBytes(bytes)
+            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("image/png"), null)
+            return Triple(Uri.fromFile(target).toString(), target.absolutePath, bytes.size)
+        }
+    }
+
+    private fun isAuthorizedMediaUri(uriStr: String): Boolean {
+        val parsed = try {
+            Uri.parse(uriStr)
+        } catch (ex: Exception) {
+            Log.w("HyperDroidPlugin", "Invalid media URI rejected: ${ex.message}")
+            return false
+        }
+        if (parsed.scheme != "content") return false
+        if (isBlockedInternalAuthority(parsed.authority, context.packageName)) return false
+        if (sessionPickedMediaUris.contains(uriStr)) return true
+        return try {
+            context.contentResolver.persistedUriPermissions.any { perm ->
+                perm.isReadPermission && perm.uri.toString() == uriStr
+            }
+        } catch (ex: Exception) {
+            Log.w("HyperDroidPlugin", "Failed checking persisted URI permissions: ${ex.message}")
+            false
+        }
+    }
+
+    companion object {
+        @JvmStatic
+        fun isBlockedInternalAuthority(authority: String?, packageName: String): Boolean {
+            if (authority.isNullOrBlank()) return false
+            return authority.equals("$packageName.fileprovider", ignoreCase = true)
+        }
+
+        @JvmStatic
+        fun sanitizePngFileName(rawFileName: String?): String {
+            val raw = (rawFileName ?: "HyperDroid_Frame.png").trim()
+            val sanitizedBase = Regex("[^A-Za-z0-9._-]").replace(raw, "_").replace(Regex("^\\.+"), "")
+            val trimmedBase = (sanitizedBase.ifEmpty { "HyperDroid_Frame" }).take(100)
+            return if (trimmedBase.lowercase().endsWith(".png")) {
+                trimmedBase
+            } else {
+                "${trimmedBase.removeSuffix(".")}.png"
+            }
+        }
+
+        @JvmStatic
+        fun validateSnapshotDimensions(reqWidth: Int, reqHeight: Int): Pair<Int, Int>? {
+            if (reqWidth !in 16..4096 || reqHeight !in 16..4096) return null
+            return CapabilityProber.normalizeTargetDimensions(reqWidth, reqHeight, 2, 2)
         }
     }
 

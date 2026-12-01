@@ -147,12 +147,11 @@ class RenderForegroundService : Service() {
 
             val useHevc = cfg.optString("codec", "h264") == "hevc"
             val targetMime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+            val fps = cfg.getInt("fps").coerceIn(1, 60)
             val reqW = cfg.getInt("width")
             val reqH = cfg.getInt("height")
-            val (width, height) = CapabilityProber.resolveEncoderDimensions(reqW, reqH, targetMime)
+            val (width, height) = CapabilityProber.resolveEncoderDimensions(reqW, reqH, targetMime, fps)
             val viewportSpec = CapabilityProber.computeRenderViewportSpec(width, height)
-
-            val fps = cfg.getInt("fps").coerceIn(1, 60)
             val rawDur = cfg.getDouble("durationSec")
             val durationSec = if (rawDur.isFinite() && rawDur >= 0.5) rawDur else 10.0
             val bitrateMbps = cfg.optInt("bitrateMbps", 12).coerceIn(2, 60)

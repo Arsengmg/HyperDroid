@@ -86,13 +86,14 @@ export const App: React.FC = () => {
       const raw =
         payload.codeMode === 'single-html'
           ? payload.singleHtml || ''
-          : `${payload.indexHtml || ''}`;
+          : `${payload.indexHtml || ''}\n${payload.styleCss || ''}\n${payload.scriptJs || ''}`;
       const analyzed = extractAiResponseCode(raw);
       importProject({
         ...currentActive,
         id: `proj-${crypto.randomUUID().slice(0, 8)}`,
         name: payload.name || 'Proyek Wi-Fi',
         updatedAt: Date.now(),
+        aspectRatio: analyzed.suggestedAspectRatio ?? currentActive.aspectRatio,
         codeMode: payload.codeMode || analyzed.codeMode,
         singleHtml: payload.singleHtml || analyzed.singleHtml,
         indexHtml: payload.indexHtml || analyzed.indexHtml,

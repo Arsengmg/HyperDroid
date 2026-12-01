@@ -24,9 +24,9 @@ class NativeBgVideoDecoder(
     private var durationUs = 0L
     private var lastDecodedPtsUs = -1L
 
-    var videoWidth: Int = 1080
+    var videoWidth: Int = 0
         private set
-    var videoHeight: Int = 1920
+    var videoHeight: Int = 0
         private set
 
     fun prepare() {

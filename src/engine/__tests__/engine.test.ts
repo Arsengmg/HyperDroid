@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   buildExecutableHtml,
+  classifyAspectRatio,
+  detectAspectRatioFromHtml,
   extractAiResponseCode,
   isOfflineInterceptedUrl,
   parseVariablesSchema,
   rewriteCdnToOfflineVendor
 } from '../aiCodeNormalizer';
+import { buildNativeFrameCapturePayload, getSnapshotDimensions } from '../../services/frameSnapshot';
 import { align16, getPresetDimensions, runPreflightAudit } from '../preflightAudit';
 import { formatSmpteTimecode, frameToTimeSec, HYPER_SANDBOX_SCRIPT, timeSecToFrame } from '../hyperSandbox';
 import { HYPER_SHADERS_SCRIPT } from '../shaderTransitions';
@@ -168,5 +173,222 @@ describe('promptGenerator & zipImporter', () => {
     const badBlob = await badZip.generateAsync({ type: 'blob' });
     const badFile = new File([badBlob], 'bad.zip', { type: 'application/zip' });
     await expect(importProjectZip(badFile)).rejects.toThrow();
+  });
+});
+
+describe('Offline 3D / Three.js & GSAP hardening', () => {
+  it('rewrites r160+ Three.js and GSAP CDNs, strips SRI/module/defer, and leaves addon paths alone', () => {
+    const html = [
+      '<script type="module" src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js" integrity="sha384-abc" crossorigin="anonymous" defer></script>',
+      '<script async src="https://unpkg.com/gsap@3.12.5" integrity="sha384-def"></script>',
+      '<script type="module" src="https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js"></script>'
+    ].join('\n');
+
+    const rewritten = rewriteCdnToOfflineVendor(html, '/vendor/');
+    expect(rewritten).toContain('<script src="/vendor/three.min.js"></script>');
+    expect(rewritten).toContain('<script src="/vendor/gsap.min.js"></script>');
+    expect(rewritten).toContain('examples/jsm/controls/OrbitControls.js');
+    expect(rewritten).not.toContain('integrity=');
+    expect(rewritten).not.toContain('defer');
+    expect(rewritten).not.toContain('async');
+    expect(isOfflineInterceptedUrl('https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js')).toBe(false);
+    expect(isOfflineInterceptedUrl('https://unpkg.com/three@0.160.0')).toBe(true);
+  });
+
+  it('rewrites inline ES module imports and auto-injects three.min.js / gsap.min.js when missing', () => {
+    const project = {
+      ...STARTER_TEMPLATES[0],
+      singleHtml: [
+        '<!doctype html><html><head></head><body>',
+        '<script type="module">',
+        "import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';",
+        "import { Power2 as P2 } from 'gsap';",
+        'const scene = new THREE.Scene(); gsap.to(scene, { duration: 1 });',
+        '</script></body></html>'
+      ].join('\n')
+    };
+
+    const html = buildExecutableHtml(project, HYPER_SANDBOX_SCRIPT, {
+      forNativeRender: false,
+      vendorOriginPrefix: '/vendor/'
+    });
+    expect(html).toContain('const THREE = window.THREE;');
+    expect(html).toContain('const { Power2: P2 } = window.gsap;');
+    expect(html).toContain('<script data-hyperdroid-vendor="three" src="/vendor/three.min.js"></script>');
+    expect(html).toContain('<script data-hyperdroid-vendor="gsap" src="/vendor/gsap.min.js"></script>');
+  });
+
+  it('forces preserveDrawingBuffer: true, invokes window.__seek(0), and defers HYPER_SEEK until window.load', () => {
+    const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+    const messages: unknown[] = [];
+    const seekCalls: number[] = [];
+    let capturedAttrs: Record<string, unknown> | undefined;
+
+    const fakeDoc = {
+      readyState: 'loading',
+      documentElement: { style: { setProperty: () => {}, filter: '' } },
+      body: { appendChild: () => {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      elementFromPoint: () => null,
+      getAnimations: () => []
+    };
+
+    const fakeWin: Record<string, unknown> = {
+      __HYPERDROID_NATIVE_RENDER__: false,
+      __HYPERDROID_DURATION_SEC__: 10,
+      document: fakeDoc,
+      console,
+      performance: { now: () => 0 },
+      requestAnimationFrame: (cb: (ts: number) => void) => {
+        cb(0);
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: (fn: () => void) => {
+        void fn;
+        return 1;
+      },
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      addEventListener: (name: string, fn: (ev: unknown) => void) => {
+        if (!listeners[name]) listeners[name] = [];
+        listeners[name].push(fn);
+      },
+      dispatchEvent: () => true,
+      parent: {
+        postMessage: (msg: unknown) => messages.push(msg)
+      },
+      __seek: (t: number) => {
+        seekCalls.push(t);
+      }
+    };
+    fakeWin.window = fakeWin;
+    fakeWin.self = fakeWin;
+    fakeWin.parent !== fakeWin;
+
+    const FakeCanvas = function () {};
+    FakeCanvas.prototype = {
+      getContext: (_type: string, attrs?: Record<string, unknown>) => {
+        capturedAttrs = attrs;
+        return { finish: () => {} };
+      }
+    };
+
+    new Function('window', 'document', 'HTMLCanvasElement', HYPER_SANDBOX_SCRIPT)(
+      fakeWin,
+      fakeDoc,
+      FakeCanvas
+    );
+
+    const canvasInstance = new (FakeCanvas as unknown as new () => {
+      getContext: (t: string, a?: Record<string, unknown>) => unknown;
+    })();
+    canvasInstance.getContext('webgl2', { preserveDrawingBuffer: false, antialias: true });
+    expect(capturedAttrs?.preserveDrawingBuffer).toBe(true);
+    expect(capturedAttrs?.antialias).toBe(true);
+
+    // Send HYPER_SEEK before window.load — must defer, not invoke __seek prematurely
+    listeners.message?.forEach((fn) =>
+      fn({ data: { type: 'HYPER_SEEK', timeSec: 0, fps: 30, seed: 1, resetSeed: true } })
+    );
+    expect(seekCalls).toEqual([]);
+
+    // Now fire window.load — queued seek executes immediately
+    fakeDoc.readyState = 'complete';
+    listeners.load?.forEach((fn) => fn({}));
+    expect(seekCalls).toEqual([0]);
+    expect(messages.some((m) => (m as { type?: string }).type === 'HYPER_SEEK_ACK')).toBe(true);
+  });
+
+  it('provides synchronous UMD global window.THREE (r147) in public/vendor/three.min.js', () => {
+    const threePath = path.resolve(process.cwd(), 'public', 'vendor', 'three.min.js');
+    const code = fs.readFileSync(threePath, 'utf8');
+    expect(code.length).toBeGreaterThan(50_000);
+
+    const scope: Record<string, unknown> = {};
+    scope.window = scope;
+    scope.self = scope;
+    scope.globalThis = scope;
+    new Function('globalThis', 'self', 'window', code).call(scope, scope, scope, scope);
+    const three = scope.THREE as { REVISION?: string; WebGLRenderer?: unknown } | undefined;
+    expect(three).toBeDefined();
+    expect(three?.REVISION).toBe('147');
+    expect(typeof three?.WebGLRenderer).toBe('function');
+  });
+});
+
+describe('Aspect Ratio & Export Dimension Locking (16:9 / 9:16 / 1:1)', () => {
+  it('maps getPresetDimensions accurately without portrait fallback', () => {
+    expect(getPresetDimensions('9:16', '720p')).toEqual({ width: 720, height: 1280 });
+    expect(getPresetDimensions('9:16', '1080p')).toEqual({ width: 1080, height: 1920 });
+    expect(getPresetDimensions('16:9', '720p')).toEqual({ width: 1280, height: 720 });
+    expect(getPresetDimensions('16:9', '1080p')).toEqual({ width: 1920, height: 1080 });
+    expect(getPresetDimensions('1:1', '720p')).toEqual({ width: 720, height: 720 });
+    expect(getPresetDimensions('1:1', '1080p')).toEqual({ width: 1080, height: 1080 });
+  });
+
+  it('auto-detects aspect ratio from hyperdroid meta tags, CSS aspect-ratio, and explicit canvas sizes', () => {
+    expect(classifyAspectRatio(1920, 1080)).toBe('16:9');
+    expect(classifyAspectRatio(1080, 1920)).toBe('9:16');
+    expect(classifyAspectRatio(1080, 1080)).toBe('1:1');
+
+    expect(
+      detectAspectRatioFromHtml('<!doctype html><html><head><meta name="hyperdroid-aspect" content="16:9"></head></html>')
+    ).toBe('16:9');
+    expect(
+      detectAspectRatioFromHtml('<!doctype html><html><head><meta content="1280x720" name="hyperdroid-resolution"></head></html>')
+    ).toBe('16:9');
+    expect(
+      detectAspectRatioFromHtml('<!doctype html><html><head><meta name="hyperdroid-resolution" content="1080x1080"></head></html>')
+    ).toBe('1:1');
+    expect(
+      detectAspectRatioFromHtml('<style>.stage { aspect-ratio: 16 / 9; }</style>')
+    ).toBe('16:9');
+    expect(
+      detectAspectRatioFromHtml('<canvas width="1920" height="1080"></canvas>')
+    ).toBe('16:9');
+
+    // Small icon sizes (< 240px) must NOT false-trigger aspect detection
+    expect(
+      detectAspectRatioFromHtml('<svg width="24" height="24"></svg>')
+    ).toBeNull();
+
+    const extracted = extractAiResponseCode(
+      '```html\n<!doctype html><html><head><meta name="hyperdroid-resolution" content="1920x1080"></head><body><h1>16:9</h1></body></html>\n```'
+    );
+    expect(extracted.suggestedAspectRatio).toBe('16:9');
+  });
+});
+
+describe('Native PNG Snapshot Payload & Dimensions', () => {
+  it('builds exact native captureFramePng payload matching project aspect ratio and timeline clock', () => {
+    expect(getSnapshotDimensions('16:9')).toEqual({ width: 1920, height: 1080 });
+    expect(getSnapshotDimensions('9:16')).toEqual({ width: 1080, height: 1920 });
+    expect(getSnapshotDimensions('1:1')).toEqual({ width: 1080, height: 1080 });
+
+    const base = STARTER_TEMPLATES[0];
+    const landscapeProject = {
+      ...base,
+      name: '3D Orbital Demo',
+      aspectRatio: '16:9' as const,
+      fps: 60,
+      durationSec: 12
+    };
+    const payload = buildNativeFrameCapturePayload(landscapeProject, 4.25);
+    expect(payload.width).toBe(1920);
+    expect(payload.height).toBe(1080);
+    expect(payload.aspectRatio).toBe('16:9');
+    expect(payload.currentTimeSec).toBe(4.25);
+    expect(payload.fps).toBe(60);
+    expect(payload.durationSec).toBe(12);
+    expect(payload.fileName).toBe('3D_Orbital_Demo_4_25s.png');
+    expect(payload.htmlContent).toContain('https://appassets.androidplatform.net/vendor/');
+
+    // Clamps out-of-range time cleanly
+    expect(buildNativeFrameCapturePayload(landscapeProject, 99).currentTimeSec).toBe(12);
+    expect(buildNativeFrameCapturePayload(landscapeProject, -2).currentTimeSec).toBe(0);
   });
 });

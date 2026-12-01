@@ -48,7 +48,10 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     selectedElementId: null,
     vignetteEl: null,
     audioContexts: [],
-    audioRecordingMuted: false
+    audioRecordingMuted: false,
+    pageLoaded: !(document && document.readyState && document.readyState !== 'complete'),
+    pendingSeek: null,
+    initialSeekDone: false
   };
 
   function logSandboxWarn(tag, err) {
@@ -83,7 +86,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
   HTMLCanvasElement.prototype.getContext = function (type, attrs) {
     var mergedAttrs = attrs;
     if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') {
-      mergedAttrs = Object.assign({ preserveDrawingBuffer: true, alpha: true }, attrs || {});
+      mergedAttrs = Object.assign({ alpha: true }, attrs || {}, { preserveDrawingBuffer: true });
     }
     var ctx = origGetContext.call(this, type, mergedAttrs);
     if (ctx && (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl')) {
@@ -1265,6 +1268,9 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     if (typeof window.seekTo === 'function' && window.seekTo !== seekTo) {
       try { window.seekTo(tSec); } catch (e) { reportError(e, 'window.seekTo'); }
     }
+    if (typeof window.__seek === 'function') {
+      try { window.__seek(tSec); } catch (e) { reportError(e, 'window.__seek'); }
+    }
 
     var tls = collectTimelinesList();
     for (var j = 0; j < tls.length; j++) {
@@ -1543,6 +1549,13 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
   }
 
   function renderFrame(frameIdx, timeSec, frameId, isPrimaryFrame) {
+    if (!state.pageLoaded) {
+      window.addEventListener('load', function onLateLoad() {
+        state.pageLoaded = true;
+        renderFrame(frameIdx, timeSec, frameId, isPrimaryFrame);
+      }, { once: true });
+      return;
+    }
     try {
       seekTo(timeSec, isPrimaryFrame !== false);
       var prepPromise = (frameIdx === 0) ? waitMediaAndFonts() : Promise.resolve();
@@ -1636,6 +1649,16 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     var data = ev.data;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'HYPER_SEEK') {
+      if (!state.pageLoaded) {
+        state.pendingSeek = {
+          timeSec: data.timeSec,
+          fps: data.fps,
+          seed: data.seed,
+          resetSeed: Boolean(data.resetSeed)
+        };
+        return;
+      }
+      state.initialSeekDone = true;
       if (typeof data.fps === 'number') setFps(data.fps);
       if (typeof data.seed === 'number' && data.resetSeed) setSeed(data.seed);
       seekTo(data.timeSec, true);
@@ -1672,6 +1695,27 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
   });
 
   window.addEventListener('load', function () {
+    state.pageLoaded = true;
+    var queuedSeek = state.pendingSeek;
+    state.pendingSeek = null;
+    if (queuedSeek) {
+      state.initialSeekDone = true;
+      if (typeof queuedSeek.fps === 'number') setFps(queuedSeek.fps);
+      if (typeof queuedSeek.seed === 'number' && queuedSeek.resetSeed) setSeed(queuedSeek.seed);
+      seekTo(queuedSeek.timeSec, true);
+      flushWebGL();
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          type: 'HYPER_SEEK_ACK',
+          timeSec: queuedSeek.timeSec,
+          detectedDurationSec: detectDuration()
+        }, '*');
+      }
+    } else if (!isNativeRender && !state.initialSeekDone) {
+      state.initialSeekDone = true;
+      seekTo(0, true);
+      flushWebGL();
+    }
     nativeSetTimeout(function () {
       var dur = detectDuration();
       try {

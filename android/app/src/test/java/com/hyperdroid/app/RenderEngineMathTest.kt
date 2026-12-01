@@ -1,10 +1,12 @@
 package com.hyperdroid.app
 
 import com.hyperdroid.app.audio.SampleAccurateAudioEngine
+import com.hyperdroid.app.bridge.HyperRenderPlugin
 import com.hyperdroid.app.render.CapabilityProber
 import com.hyperdroid.app.render.OfflineCdnAssetHandler
 import com.hyperdroid.app.service.RenderForegroundService
 import com.hyperdroid.app.service.ThermalGovernor
+import com.hyperdroid.app.service.WifiSyncReceiver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -166,5 +168,86 @@ class RenderEngineMathTest {
         assertTrue(ThermalGovernor.severityRank("NOMINAL") < ThermalGovernor.severityRank("MODERATE"))
         assertTrue(ThermalGovernor.severityRank("MODERATE") < ThermalGovernor.severityRank("SEVERE"))
         assertTrue(ThermalGovernor.severityRank("SEVERE") < ThermalGovernor.severityRank("CRITICAL"))
+    }
+
+    @Test
+    fun offlineCdnAssetHandler_rewritesModernCdnsAndAutoInjectsWebglShim() {
+        assertEquals(
+            "vendor/three.min.js",
+            OfflineCdnAssetHandler.matchOfflineVendorAsset("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js")
+        )
+        assertEquals(
+            "vendor/three.min.js",
+            OfflineCdnAssetHandler.matchOfflineVendorAsset("https://unpkg.com/three@0.165.0")
+        )
+        assertNull(
+            OfflineCdnAssetHandler.matchOfflineVendorAsset("https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js")
+        )
+
+        val rawWithCdn = """<html><head><script type="module" src="https://unpkg.com/three@0.160.0/build/three.module.js" integrity="sha384-x" defer></script></head><body><script>new THREE.Scene();</script></body></html>"""
+        val preparedCdn = OfflineCdnAssetHandler.prepareOfflineHtml(rawWithCdn)
+        assertTrue(preparedCdn.contains("https://appassets.androidplatform.net/vendor/three.min.js"))
+        assertFalse(preparedCdn.contains("integrity="))
+        assertFalse(preparedCdn.contains("defer"))
+        assertTrue(preparedCdn.contains("data-hyperdroid-webgl-shim"))
+
+        val rawMissingTags = """<html><head><script data-hyperdroid-sandbox></script></head><body><script>const s = new THREE.Scene(); gsap.to(s, {duration:1});</script></body></html>"""
+        val preparedAuto = OfflineCdnAssetHandler.prepareOfflineHtml(rawMissingTags)
+        assertTrue(preparedAuto.contains("""data-hyperdroid-vendor="three""""))
+        assertTrue(preparedAuto.contains("""data-hyperdroid-vendor="gsap""""))
+        assertFalse(preparedAuto.contains("data-hyperdroid-webgl-shim"))
+    }
+
+    @Test
+    fun dimensionLock_preservesOrientationAndWebViewScaleAcrossRatios() {
+        // 16:9 landscape never swaps to portrait on 2px or 16px alignment
+        assertEquals(1280 to 720, CapabilityProber.normalizeTargetDimensions(1280, 720, 2, 2))
+        assertEquals(1280 to 720, CapabilityProber.normalizeTargetDimensions(1280, 720, 16, 16))
+        assertEquals(1920 to 1080, CapabilityProber.normalizeTargetDimensions(1920, 1080, 2, 2))
+        val l16 = CapabilityProber.normalizeTargetDimensions(1920, 1080, 16, 16)
+        assertEquals(1920, l16.first)
+        assertTrue(l16.first > l16.second)
+
+        // 9:16 portrait & 1:1 square
+        assertEquals(720 to 1280, CapabilityProber.normalizeTargetDimensions(720, 1280, 2, 2))
+        assertEquals(1080 to 1920, CapabilityProber.normalizeTargetDimensions(1080, 1920, 2, 2))
+        assertEquals(720 to 720, CapabilityProber.normalizeTargetDimensions(720, 720, 2, 2))
+        assertEquals(1080 to 1080, CapabilityProber.normalizeTargetDimensions(1080, 1080, 2, 2))
+
+        // Full-bleed WebView initial scale percentage across all presets
+        assertEquals(100, CapabilityProber.computeWebViewInitialScalePercent(CapabilityProber.computeRenderViewportSpec(1280, 720)))
+        assertEquals(150, CapabilityProber.computeWebViewInitialScalePercent(CapabilityProber.computeRenderViewportSpec(1920, 1080)))
+        assertEquals(200, CapabilityProber.computeWebViewInitialScalePercent(CapabilityProber.computeRenderViewportSpec(720, 720)))
+        assertEquals(200, CapabilityProber.computeWebViewInitialScalePercent(CapabilityProber.computeRenderViewportSpec(1080, 1080)))
+        assertEquals(200, CapabilityProber.computeWebViewInitialScalePercent(CapabilityProber.computeRenderViewportSpec(720, 1280)))
+        assertEquals(300, CapabilityProber.computeWebViewInitialScalePercent(CapabilityProber.computeRenderViewportSpec(1080, 1920)))
+    }
+
+    @Test
+    fun pngSnapshot_validatesDimensionsAndSanitizesFileNames() {
+        assertEquals(1920 to 1080, HyperRenderPlugin.validateSnapshotDimensions(1920, 1080))
+        assertEquals(1280 to 720, HyperRenderPlugin.validateSnapshotDimensions(1280, 720))
+        assertEquals(1080 to 1920, HyperRenderPlugin.validateSnapshotDimensions(1080, 1920))
+        assertEquals(1080 to 1080, HyperRenderPlugin.validateSnapshotDimensions(1080, 1080))
+
+        assertNull(HyperRenderPlugin.validateSnapshotDimensions(0, 1080))
+        assertNull(HyperRenderPlugin.validateSnapshotDimensions(-10, 1920))
+        assertNull(HyperRenderPlugin.validateSnapshotDimensions(8192, 1080))
+
+        assertEquals("Hero_Scene_2_50s.png", HyperRenderPlugin.sanitizePngFileName("Hero Scene 2_50s"))
+        assertEquals("clip.png", HyperRenderPlugin.sanitizePngFileName("..clip.png"))
+        assertEquals("HyperDroid_Frame.png", HyperRenderPlugin.sanitizePngFileName("   "))
+    }
+
+    @Test
+    fun securityHardening_enforces128BitWifiTokenAndBlocksInternalFileProviderAuthority() {
+        val t1 = WifiSyncReceiver.generateSessionToken()
+        val t2 = WifiSyncReceiver.generateSessionToken()
+        assertEquals(32, t1.length)
+        assertTrue(Regex("^[0-9A-F]{32}$").matches(t1))
+        assertTrue(t1 != t2)
+
+        assertTrue(HyperRenderPlugin.isBlockedInternalAuthority("com.hyperdroid.app.fileprovider", "com.hyperdroid.app"))
+        assertFalse(HyperRenderPlugin.isBlockedInternalAuthority("com.android.providers.media.documents", "com.hyperdroid.app"))
     }
 }

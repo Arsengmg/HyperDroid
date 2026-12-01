@@ -56,6 +56,9 @@ class ChunkedVideoEncoder(
             setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
             setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
             setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                setInteger(MediaFormat.KEY_ROTATION, 0)
+            }
             if (includeTuning) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 setInteger(MediaFormat.KEY_OPERATING_RATE, minOf(fps * 4, 240))
@@ -147,7 +150,9 @@ class ChunkedVideoEncoder(
         inputSurface = activeCodec.createInputSurface()
         activeCodec.start()
         codec = activeCodec
-        muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
+            setOrientationHint(0)
+        }
         trackIndex = -1
         muxerStarted = false
         encodedFrameCount = 0
@@ -219,7 +224,11 @@ class ChunkedVideoEncoder(
         } finally {
             try { codec?.stop() } catch (ex: Exception) { Log.w("HyperDroidEncoder", "codec.stop warning: ${ex.message}") }
             try { codec?.release() } catch (ex: Exception) { Log.w("HyperDroidEncoder", "codec.release warning: ${ex.message}") }
-            try { inputSurface.release() } catch (ex: Exception) { Log.w("HyperDroidEncoder", "inputSurface.release warning: ${ex.message}") }
+            try {
+                if (::inputSurface.isInitialized) inputSurface.release()
+            } catch (ex: Exception) {
+                Log.w("HyperDroidEncoder", "inputSurface.release warning: ${ex.message}")
+            }
             try {
                 if (muxerStarted) muxer?.stop()
             } catch (ex: Exception) {
