@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+ import React, { useEffect } from 'react';
 import { selectActiveProject, useStudioStore } from './store/useStudioStore';
 import {
   probeDeviceCapabilities,
