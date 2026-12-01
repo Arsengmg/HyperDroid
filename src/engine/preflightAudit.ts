@@ -49,7 +49,9 @@ export function runPreflightAudit(
 
   const alignedWidth = align16(config.width);
   const alignedHeight = align16(config.height);
-  const totalFrames = Math.max(1, Math.round(config.durationSec * config.fps));
+  const safeDuration = Number.isFinite(config.durationSec) && config.durationSec > 0 ? config.durationSec : 0;
+  const safeFps = Number.isFinite(config.fps) && config.fps > 0 ? config.fps : 0;
+  const totalFrames = safeDuration > 0 && safeFps > 0 ? Math.max(1, Math.round(safeDuration * safeFps)) : 0;
   const estimatedBytes = estimateOutputBytes(config);
 
   // 1. Duration & FPS validation (supports arbitrary short and long-form durations >= 0.5s)
@@ -61,6 +63,15 @@ export function runPreflightAudit(
       title: 'Invalid render duration',
       detail: `Duration is ${config.durationSec}s. Minimum duration is 0.5s.`,
       actionHint: 'Adjust project duration in settings.'
+    });
+  } else if (!Number.isFinite(config.fps) || config.fps <= 0) {
+    issues.push({
+      id: 'fps-bounds',
+      severity: 'block',
+      code: 'FPS_RANGE',
+      title: 'Invalid render FPS',
+      detail: `FPS is ${config.fps}. FPS must be greater than 0.`,
+      actionHint: 'Select a valid FPS (24/30/60).'
     });
   } else {
     issues.push({

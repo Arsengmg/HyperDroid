@@ -26,6 +26,7 @@ import android.widget.FrameLayout
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -315,7 +316,25 @@ class VirtualWebViewHost(
         }
     }
 
+    fun abortPending(reason: String = "Render cancelled") {
+        val ex = CancellationException(reason)
+        if (!pageLoadedLatch.isDone) {
+            pageLoadedLatch.completeExceptionally(ex)
+        }
+        for ((id, fut) in pendingJsFrames) {
+            fut.completeExceptionally(ex)
+            pendingJsFrames.remove(id)
+        }
+        synchronized(audioStreamLock) {
+            val af = audioCaptureFuture
+            if (af != null && !af.isDone) {
+                af.completeExceptionally(ex)
+            }
+        }
+    }
+
     fun release() {
+        abortPending("WebView host released")
         val done = CompletableFuture<Unit>()
         mainHandler.post {
             try {

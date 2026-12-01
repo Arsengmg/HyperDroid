@@ -33,6 +33,18 @@ data class StitchDiagnostics(
  */
 object LosslessSegmentStitcher {
 
+    @JvmStatic
+    fun computeFrameDurationUs(fps: Int): Long =
+        kotlin.math.round(1_000_000.0 / maxOf(1, fps).toDouble()).toLong()
+
+    @JvmStatic
+    fun computeAudioTrimLimitUs(totalVideoFrames: Long, fps: Int): Long =
+        maxOf(1L, totalVideoFrames) * computeFrameDurationUs(fps)
+
+    @JvmStatic
+    fun shouldIncludeAudioSample(normalizedPtsUs: Long, maxVideoEndUs: Long): Boolean =
+        normalizedPtsUs >= 0L && normalizedPtsUs < maxVideoEndUs
+
     fun stitchSegmentsAndAudio(
         segmentFiles: List<File>,
         audioM4aFile: File?,
@@ -74,6 +86,12 @@ object LosslessSegmentStitcher {
                 audioExt.release()
                 error("Encoded audio file contains no audio track: ${audioM4aFile.name}")
             }
+            if (audioExt.sampleTime < 0L) {
+                Log.w("HyperDroidStitcher", "Audio file ${audioM4aFile.name} has zero samples; muxing video-only MP4.")
+                audioExt.release()
+                audioExt = null
+                audioFormat = null
+            }
         }
 
         var muxer: MediaMuxer? = null
@@ -81,7 +99,7 @@ object LosslessSegmentStitcher {
 
         val buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024)
         val info = MediaCodec.BufferInfo()
-        val frameDurUs = 1_000_000L / maxOf(1, fps).toLong()
+        val frameDurUs = computeFrameDurationUs(fps)
         var lastVideoPtsUs = -1L
         var totalVideoSamples = 0L
         var lastAudioPtsUs = -1L
@@ -142,11 +160,23 @@ object LosslessSegmentStitcher {
             }
 
             if (audioExt != null && audioTrackIdx >= 0) {
+                val maxVideoEndUs = maxOf(
+                    computeAudioTrimLimitUs(totalVideoSamples, fps),
+                    lastVideoPtsUs + frameDurUs
+                )
+                var audioFirstPtsUs: Long? = null
                 while (true) {
                     buffer.clear()
                     val sampleSize = audioExt.readSampleData(buffer, 0)
                     if (sampleSize < 0) break
-                    var pts = audioExt.sampleTime
+                    val rawPts = audioExt.sampleTime
+                    if (audioFirstPtsUs == null) {
+                        audioFirstPtsUs = maxOf(0L, rawPts)
+                    }
+                    var pts = maxOf(0L, rawPts - audioFirstPtsUs)
+                    if (!shouldIncludeAudioSample(pts, maxVideoEndUs)) {
+                        break
+                    }
                     if (pts <= lastAudioPtsUs) pts = lastAudioPtsUs + 1L
                     lastAudioPtsUs = pts
                     totalAudioSamples++
@@ -165,7 +195,7 @@ object LosslessSegmentStitcher {
             try { muxer?.release() } catch (e: Exception) { Log.w("HyperDroidStitcher", "muxer release warning: ${e.message}") }
         }
 
-        val expectAudio = audioTrackIdx >= 0
+        val expectAudio = audioTrackIdx >= 0 && totalAudioSamples > 0L
         verifyOutputIntegrity(outputMp4, expectAudio, totalVideoSamples)
         return StitchDiagnostics(
             totalVideoSamples = totalVideoSamples,

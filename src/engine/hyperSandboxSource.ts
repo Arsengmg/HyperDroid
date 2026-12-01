@@ -1538,12 +1538,19 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     ]);
   }
 
-  function flushWebGL() {
+  function flushWebGL(forceSync) {
     for (var i = 0; i < state.glContexts.length; i++) {
+      var gl = state.glContexts[i];
       try {
-        state.glContexts[i].finish();
+        if (forceSync && typeof gl.finish === 'function') {
+          gl.finish();
+        } else if (typeof gl.flush === 'function') {
+          gl.flush();
+        } else if (typeof gl.finish === 'function') {
+          gl.finish();
+        }
       } catch (glErr) {
-        logSandboxWarn('webglFinish', glErr);
+        logSandboxWarn('webglFlush', glErr);
       }
     }
   }
@@ -1560,7 +1567,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
       seekTo(timeSec, isPrimaryFrame !== false);
       var prepPromise = (frameIdx === 0) ? waitMediaAndFonts() : Promise.resolve();
       prepPromise.then(function () {
-        flushWebGL();
+        flushWebGL(frameIdx === 0);
         waitCompositorCommit(frameIdx, function () {
           var errMsg = state.lastError ? state.lastError.message : '';
           try {
@@ -1662,7 +1669,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
       if (typeof data.fps === 'number') setFps(data.fps);
       if (typeof data.seed === 'number' && data.resetSeed) setSeed(data.seed);
       seekTo(data.timeSec, true);
-      flushWebGL();
+      flushWebGL(false);
       nativeRAF(function () {
         if (window.parent && window.parent !== window) {
           window.parent.postMessage({
@@ -1703,7 +1710,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
       if (typeof queuedSeek.fps === 'number') setFps(queuedSeek.fps);
       if (typeof queuedSeek.seed === 'number' && queuedSeek.resetSeed) setSeed(queuedSeek.seed);
       seekTo(queuedSeek.timeSec, true);
-      flushWebGL();
+      flushWebGL(true);
       if (window.parent && window.parent !== window) {
         window.parent.postMessage({
           type: 'HYPER_SEEK_ACK',
@@ -1714,7 +1721,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     } else if (!isNativeRender && !state.initialSeekDone) {
       state.initialSeekDone = true;
       seekTo(0, true);
-      flushWebGL();
+      flushWebGL(true);
     }
     nativeSetTimeout(function () {
       var dur = detectDuration();

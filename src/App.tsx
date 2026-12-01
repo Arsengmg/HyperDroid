@@ -1,4 +1,4 @@
- import React, { useEffect } from 'react';
+ import React, { Suspense, lazy, useEffect } from 'react';
 import { selectActiveProject, useStudioStore } from './store/useStudioStore';
 import {
   probeDeviceCapabilities,
@@ -7,13 +7,9 @@ import {
 } from './engine/nativeBridge';
 import { extractAiResponseCode } from './engine/aiCodeNormalizer';
 import { StudioHeader } from './components/StudioHeader';
-import { ProjectHubScreen } from './components/ProjectHubScreen';
 import { CanvasStage } from './components/CanvasStage';
 import { NleTimeline } from './components/NleTimeline';
 import { InspectorBody, InspectorSheet } from './components/InspectorSheet';
-import { AiCodeScreen } from './components/AiCodeScreen';
-import { AudioEngineScreen } from './components/AudioEngineScreen';
-import { PresetsExportScreen } from './components/PresetsExportScreen';
 import { PromptGeneratorModal } from './components/PromptGeneratorModal';
 import { WifiPushModal } from './components/WifiPushModal';
 import { LintModal } from './components/LintModal';
@@ -22,6 +18,19 @@ import { AiAssistantSheet } from './components/AiAssistantSheet';
 import { AiSettingsSheet } from './components/AiSettingsSheet';
 import { AudioIcon, CodeIcon, PresetsIcon, TimelineIcon } from './components/Icons';
 import { useAiStudioStore } from './store/useAiStudioStore';
+
+const ProjectHubScreen = lazy(() =>
+  import('./components/ProjectHubScreen').then((m) => ({ default: m.ProjectHubScreen }))
+);
+const AiCodeScreen = lazy(() =>
+  import('./components/AiCodeScreen').then((m) => ({ default: m.AiCodeScreen }))
+);
+const AudioEngineScreen = lazy(() =>
+  import('./components/AudioEngineScreen').then((m) => ({ default: m.AudioEngineScreen }))
+);
+const PresetsExportScreen = lazy(() =>
+  import('./components/PresetsExportScreen').then((m) => ({ default: m.PresetsExportScreen }))
+);
 
 const NAV_TABS = [
   {
@@ -191,10 +200,12 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {activeScreen === 'hub' && <ProjectHubScreen />}
-        {activeScreen === 'code' && <AiCodeScreen />}
-        {activeScreen === 'audio' && <AudioEngineScreen />}
-        {activeScreen === 'presets' && <PresetsExportScreen />}
+        <Suspense fallback={<div className="screen-scroll" aria-busy="true" />}>
+          {activeScreen === 'hub' && <ProjectHubScreen />}
+          {activeScreen === 'code' && <AiCodeScreen />}
+          {activeScreen === 'audio' && <AudioEngineScreen />}
+          {activeScreen === 'presets' && <PresetsExportScreen />}
+        </Suspense>
       </main>
 
       <nav className="mobile-bottom-nav" role="tablist" aria-label="Navigasi HyperDroid">

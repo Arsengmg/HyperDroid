@@ -23,6 +23,7 @@ class NativeBgVideoDecoder(
     private var trackIndex = -1
     private var durationUs = 0L
     private var lastDecodedPtsUs = -1L
+    private var reachedEos = false
 
     var videoWidth: Int = 0
         private set
@@ -67,16 +68,18 @@ class NativeBgVideoDecoder(
     }
 
     fun decodeFrameAtSec(timeSec: Double, prepareLatch: () -> CountDownLatch): CountDownLatch? {
+        if (!timeSec.isFinite() || timeSec < 0.0) return null
         val ext = extractor ?: return null
         val codec = decoder ?: return null
 
         val rawUs = (timeSec * 1_000_000.0).toLong().coerceAtLeast(0L)
         val targetUs = if (durationUs > 0) rawUs % durationUs else rawUs
 
-        // Seek if jumping backwards (loop wrap or segment start) or far ahead (>1.5s)
-        if (lastDecodedPtsUs < 0 || targetUs < lastDecodedPtsUs - 5_000L || (targetUs - lastDecodedPtsUs) > 1_500_000L) {
+        // Seek if restarting after EOS, jumping backwards (loop wrap / segment start), or jumping >1.5s
+        if (reachedEos || lastDecodedPtsUs < 0 || targetUs < lastDecodedPtsUs - 5_000L || (targetUs - lastDecodedPtsUs) > 1_500_000L) {
             codec.flush()
             ext.seekTo(targetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            reachedEos = false
             lastDecodedPtsUs = -1L
         }
 
@@ -90,7 +93,7 @@ class NativeBgVideoDecoder(
             if (!inputEos) {
                 val inIdx = codec.dequeueInputBuffer(5_000)
                 if (inIdx >= 0) {
-                    val inBuf = codec.getInputBuffer(inIdx)!!
+                    val inBuf = codec.getInputBuffer(inIdx) ?: continue
                     val sampleSize = ext.readSampleData(inBuf, 0)
                     if (sampleSize < 0) {
                         codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -106,6 +109,7 @@ class NativeBgVideoDecoder(
             if (outIdx >= 0) {
                 val ptsUs = bufferInfo.presentationTimeUs
                 val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                if (isEos) reachedEos = true
                 val isTargetReached = ptsUs >= targetUs - 8_000L || isEos
                 if (isTargetReached) {
                     latestLatch = prepareLatch()
@@ -117,6 +121,7 @@ class NativeBgVideoDecoder(
                     lastDecodedPtsUs = ptsUs
                 }
             } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputEos) {
+                reachedEos = true
                 break
             }
         }

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { selectActiveProject, useStudioStore } from '../../store/useStudioStore';
+import { describe, expect, it, vi } from 'vitest';
+import { flushPendingProjectSave, selectActiveProject, useStudioStore } from '../../store/useStudioStore';
 
 describe('useStudioStore Stitch audio & navigation actions', () => {
   it('generates quantized beat markers clamped to active duration and clears them', () => {
@@ -39,5 +39,58 @@ describe('useStudioStore Stitch audio & navigation actions', () => {
 
     store.setInspectorSheetOpen(false);
     expect(useStudioStore.getState().activeScreen).toBe('timeline');
+  });
+
+  it('guards setCurrentTimeSec and stepFrame against zero or NaN fps/duration', () => {
+    const store = useStudioStore.getState();
+    const active = selectActiveProject(store);
+    useStudioStore.setState({
+      projects: store.projects.map((p) =>
+        p.id === active.id ? { ...p, durationSec: 0, fps: 0 } : p
+      )
+    });
+
+    store.setCurrentTimeSec(Number.POSITIVE_INFINITY);
+    expect(useStudioStore.getState().currentTimeSec).toBe(0);
+
+    store.setCurrentTimeSec(5);
+    expect(useStudioStore.getState().currentTimeSec).toBe(0);
+
+    store.stepFrame(Number.NaN);
+    expect(Number.isFinite(useStudioStore.getState().currentTimeSec)).toBe(true);
+    expect(useStudioStore.getState().currentTimeSec).toBe(0);
+  });
+
+  it('coalesces rapid updateActiveProject calls into one localStorage write via debounce and flush', () => {
+    flushPendingProjectSave();
+    vi.useFakeTimers();
+    const setItemSpy = vi.fn();
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: setItemSpy,
+      removeItem: () => {}
+    });
+
+    try {
+      const store = useStudioStore.getState();
+      store.updateActiveProject({ seed: 101 }, { recordHistory: false });
+      store.updateActiveProject({ seed: 202 }, { recordHistory: false });
+      store.updateActiveProject({ seed: 303 }, { recordHistory: false });
+
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(450);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      expect(selectActiveProject(useStudioStore.getState()).seed).toBe(303);
+
+      store.updateActiveProject({ seed: 404 }, { recordHistory: false });
+      flushPendingProjectSave();
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+      expect(selectActiveProject(useStudioStore.getState()).seed).toBe(404);
+    } finally {
+      flushPendingProjectSave();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });

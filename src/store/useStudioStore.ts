@@ -34,9 +34,6 @@ import { autoFixHyperframesContract } from '../engine/hyperframesLinter';
 
 export type StudioScreen = 'hub' | 'timeline' | 'layers' | 'code' | 'audio' | 'presets';
 export type BeatGridDivision = '1/4' | '1/8' | '1/16';
-export type MobileDockTab = 'timeline' | 'blocks' | 'inspect' | 'code' | 'media';
-export type LeftRailTab = 'blocks' | 'projects' | 'media';
-export type InspectorTab = 'inspect' | 'grade' | 'code' | 'media';
 
 const STORAGE_KEY = 'hyperdroid_projects_v22';
 const THEME_STORAGE_KEY = 'hyperdroid_theme_v22';
@@ -79,7 +76,7 @@ function loadTheme(): StudioTheme {
   }
 }
 
-function saveProjectsSafe(projects: HyperProject[]): void {
+function writeProjectsToStorage(projects: HyperProject[]): void {
   try {
     const serializable = projects.map((p) => ({
       ...p,
@@ -89,6 +86,46 @@ function saveProjectsSafe(projects: HyperProject[]): void {
   } catch (err) {
     console.warn('[HyperDroid Store] Failed to persist projects to storage:', err);
   }
+}
+
+// Hot-path edits (typing, slider drags) are coalesced so JSON.stringify of every project
+// doesn't block the main thread per keystroke. Flushed on app hide and before any immediate save.
+const SAVE_DEBOUNCE_MS = 400;
+let pendingProjects: HyperProject[] | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function flushPendingProjectSave(): void {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (pendingProjects) {
+    const toWrite = pendingProjects;
+    pendingProjects = null;
+    writeProjectsToStorage(toWrite);
+  }
+}
+
+function scheduleProjectSave(projects: HyperProject[]): void {
+  pendingProjects = projects;
+  if (saveTimer !== null) return;
+  saveTimer = setTimeout(flushPendingProjectSave, SAVE_DEBOUNCE_MS);
+}
+
+function saveProjectsSafe(projects: HyperProject[]): void {
+  pendingProjects = null;
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  writeProjectsToStorage(projects);
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  window.addEventListener('pagehide', flushPendingProjectSave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPendingProjectSave();
+  });
 }
 
 function cloneProject(src: HyperProject, nameOverride?: string): HyperProject {
@@ -148,9 +185,6 @@ export interface StudioState {
   monoSum: boolean;
   tapBpm: number;
   beatGridDivision: BeatGridDivision;
-  mobileTab: MobileDockTab;
-  leftRailTab: LeftRailTab;
-  inspectorTab: InspectorTab;
 
   activeTool: StudioTool;
   canvasZoom: CanvasZoom;
@@ -171,7 +205,6 @@ export interface StudioState {
 
   promptModalOpen: boolean;
   wifiModalOpen: boolean;
-  exportModalOpen: boolean;
   lintModalOpen: boolean;
 
   setTheme: (theme: StudioTheme) => void;
@@ -186,9 +219,6 @@ export interface StudioState {
   setBeatGridDivision: (div: BeatGridDivision) => void;
   generateQuantizedBeatMarkers: (bpm: number, division: BeatGridDivision) => void;
   clearBeatMarkers: () => void;
-  setMobileTab: (tab: MobileDockTab) => void;
-  setLeftRailTab: (tab: LeftRailTab) => void;
-  setInspectorTab: (tab: InspectorTab) => void;
   setActiveTool: (tool: StudioTool) => void;
   setCanvasZoom: (zoom: CanvasZoom) => void;
   setTimelineZoomPxPerSec: (px: number) => void;
@@ -248,7 +278,6 @@ export interface StudioState {
 
   setPromptModalOpen: (open: boolean) => void;
   setWifiModalOpen: (open: boolean) => void;
-  setExportModalOpen: (open: boolean) => void;
   setLintModalOpen: (open: boolean) => void;
   setCapabilities: (caps: DeviceCapabilities) => void;
   setTelemetry: (telemetry: RenderTelemetry) => void;
@@ -273,9 +302,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   monoSum: false,
   tapBpm: 120,
   beatGridDivision: '1/4',
-  mobileTab: 'timeline',
-  leftRailTab: 'blocks',
-  inspectorTab: 'inspect',
 
   activeTool: 'select',
   canvasZoom: 'fit',
@@ -309,7 +335,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   promptModalOpen: false,
   wifiModalOpen: false,
-  exportModalOpen: false,
   lintModalOpen: false,
 
   setTheme: (theme) => {
@@ -364,9 +389,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     get().updateActiveProject({ beatMarkers: [] });
     set({ statusBanner: { kind: 'info', text: 'Cleared beat markers from timeline.' } });
   },
-  setMobileTab: (mobileTab) => set({ mobileTab }),
-  setLeftRailTab: (leftRailTab) => set({ leftRailTab }),
-  setInspectorTab: (inspectorTab) => set({ inspectorTab }),
   setActiveTool: (activeTool) => set({ activeTool }),
   setCanvasZoom: (canvasZoom) => set({ canvasZoom }),
   setTimelineZoomPxPerSec: (px) => set({ timelineZoomPxPerSec: Math.max(24, Math.min(180, px)) }),
@@ -525,7 +547,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const updated = projects.map((p) =>
       p.id === activeProjectId ? { ...p, ...sanitizedPatch, updatedAt: Date.now() } : p
     );
-    saveProjectsSafe(updated);
+    scheduleProjectSave(updated);
     set({
       projects: updated,
       ...(record ? { historyPast: nextPast, historyFuture: [] } : {}),
@@ -597,14 +619,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
     const active = selectActiveProject(get());
-    const maxSec = active.durationSec;
+    const maxSec = Number.isFinite(active.durationSec) && active.durationSec > 0 ? active.durationSec : 0;
     set({ currentTimeSec: Math.max(0, Math.min(maxSec, sec)) });
   },
 
   stepFrame: (deltaFrames) => {
     const active = selectActiveProject(get());
-    const frameDur = 1 / Math.max(1, active.fps);
-    const next = Math.max(0, Math.min(active.durationSec, get().currentTimeSec + deltaFrames * frameDur));
+    const safeDelta = Number.isFinite(deltaFrames) ? deltaFrames : 0;
+    const safeFps = Number.isFinite(active.fps) && active.fps > 0 ? active.fps : 30;
+    const safeMax = Number.isFinite(active.durationSec) && active.durationSec > 0 ? active.durationSec : 0;
+    const cur = Number.isFinite(get().currentTimeSec) ? get().currentTimeSec : 0;
+    const frameDur = 1 / safeFps;
+    const next = Math.max(0, Math.min(safeMax, cur + safeDelta * frameDur));
     set({ isPlaying: false, currentTimeSec: next });
   },
 
@@ -741,11 +767,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setPromptModalOpen: (promptModalOpen) => set({ promptModalOpen }),
   setWifiModalOpen: (wifiModalOpen) => set({ wifiModalOpen }),
-  setExportModalOpen: (exportModalOpen) =>
-    set((state) => ({
-      exportModalOpen,
-      activeScreen: exportModalOpen ? 'presets' : state.activeScreen
-    })),
   setLintModalOpen: (lintModalOpen) => set({ lintModalOpen }),
   setCapabilities: (capabilities) => set({ capabilities }),
   setTelemetry: (telemetry) => set({ telemetry }),

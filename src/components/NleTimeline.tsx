@@ -35,6 +35,15 @@ export const NleTimeline: React.FC = () => {
 
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const [waveforms, setWaveforms] = useState<Record<string, number[]>>({});
+  const requestedWaveformsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const bgmAlias = project.mediaAliases.find((m) => m.kind === 'audio-bgm');
   const audioAliases = useMemo(
@@ -54,18 +63,26 @@ export const NleTimeline: React.FC = () => {
   }, [bgmAlias?.uri]);
 
   useEffect(() => {
-    let alive = true;
     for (const audio of audioAliases) {
-      if (!audio.uri || waveforms[audio.id]) continue;
-      void computeAudioWaveformPeaks(audio.uri, 72).then((peaks) => {
-        if (!alive || peaks.length === 0) return;
-        setWaveforms((prev) => ({ ...prev, [audio.id]: peaks }));
-      });
+      if (!audio.uri) continue;
+      const reqKey = `${audio.id}|${audio.uri}`;
+      if (requestedWaveformsRef.current.has(reqKey)) continue;
+      requestedWaveformsRef.current.add(reqKey);
+      void computeAudioWaveformPeaks(audio.uri, 72)
+        .then((peaks) => {
+          if (peaks.length === 0) {
+            requestedWaveformsRef.current.delete(reqKey);
+            return;
+          }
+          if (!mountedRef.current) return;
+          setWaveforms((prev) => ({ ...prev, [audio.id]: peaks }));
+        })
+        .catch((err) => {
+          requestedWaveformsRef.current.delete(reqKey);
+          console.warn('[HyperDroid Waveform] compute peaks failed:', err);
+        });
     }
-    return () => {
-      alive = false;
-    };
-  }, [audioAliases, waveforms]);
+  }, [audioAliases]);
 
   // Playback RAF clock
   useEffect(() => {
@@ -75,7 +92,7 @@ export const NleTimeline: React.FC = () => {
     let lastPerf = performance.now();
 
     const tick = (now: number) => {
-      const dt = (now - lastPerf) / 1000;
+      const dt = Math.min(0.1, Math.max(0, (now - lastPerf) / 1000));
       lastPerf = now;
       const state = useStudioStore.getState();
       const active = selectActiveProject(state);
@@ -152,8 +169,10 @@ export const NleTimeline: React.FC = () => {
   }, [project.durationSec, pxPerSec]);
 
   function quantizeSec(sec: number): number {
+    if (!Number.isFinite(sec) || sec < 0) return 0;
     if (!snapToGrid) return Math.round(sec * 100) / 100;
-    const step = 1 / Math.max(1, project.fps);
+    const safeFps = Number.isFinite(project.fps) && project.fps > 0 ? project.fps : 30;
+    const step = 1 / safeFps;
     for (const bm of project.beatMarkers) {
       if (Math.abs(bm.timeSec - sec) <= 0.08) return bm.timeSec;
     }
@@ -163,7 +182,9 @@ export const NleTimeline: React.FC = () => {
   function scrubFromPointer(clientX: number, trackEl: HTMLElement) {
     const rect = trackEl.getBoundingClientRect();
     const x = Math.max(0, clientX - rect.left);
-    const rawSec = Math.max(0, Math.min(project.durationSec, x / pxPerSec));
+    const safePxPerSec = Number.isFinite(pxPerSec) && pxPerSec > 0 ? pxPerSec : 60;
+    const safeDur = Number.isFinite(project.durationSec) && project.durationSec > 0 ? project.durationSec : 0;
+    const rawSec = Math.max(0, Math.min(safeDur, x / safePxPerSec));
     setPlaying(false);
     setCurrentTimeSec(quantizeSec(rawSec));
   }

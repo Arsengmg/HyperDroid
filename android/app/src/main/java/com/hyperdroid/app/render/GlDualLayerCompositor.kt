@@ -46,6 +46,8 @@ class GlDualLayerCompositor(
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var currentEncoderSurface: Surface = initialEncoderSurface
     private var callbackThread: HandlerThread? = null
+    private var isContextCurrent = false
+    private val neutralGrade = ColorGradeParams()
 
     private var oesProgram = 0
     private var oesPosLoc = -1
@@ -218,6 +220,7 @@ class GlDualLayerCompositor(
 
     fun rebindEncoderSurface(newEncoderSurface: Surface) {
         if (eglDisplay == EGL14.EGL_NO_DISPLAY) return
+        isContextCurrent = false
         EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         if (eglSurface != EGL14.EGL_NO_SURFACE) {
             EGL14.eglDestroySurface(eglDisplay, eglSurface)
@@ -238,9 +241,17 @@ class GlDualLayerCompositor(
     }
 
     fun makeCurrent() {
+        if (isContextCurrent &&
+            EGL14.eglGetCurrentContext() == eglContext &&
+            EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) == eglSurface
+        ) {
+            return
+        }
         if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+            isContextCurrent = false
             error("eglMakeCurrent failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
         }
+        isContextCurrent = true
     }
 
     fun setBgVideoAspect(videoWidth: Int, videoHeight: Int) {
@@ -331,7 +342,7 @@ class GlDualLayerCompositor(
 
         val weight = 1f / (subframeIndex + 1).toFloat()
         GLES20.glUseProgram(oesProgram)
-        applyGradeUniformsOes(ColorGradeParams())
+        applyGradeUniformsOes(neutralGrade)
 
         if (subframeIndex == 0) {
             if (hasBgVideoLayer && bgSurfaceTexture != null) {
@@ -520,12 +531,15 @@ class GlDualLayerCompositor(
         try { if (tex2dProgram != 0) GLES20.glDeleteProgram(tex2dProgram) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteProgram 2d warning: ${ex.message}") }
         try { if (accumFboId != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(accumFboId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteFbo warning: ${ex.message}") }
         try { if (accumTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(accumTexId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteTex warning: ${ex.message}") }
-        try { webSurface.release() } catch (ex: Exception) { Log.w("HyperDroidGL", "webSurface release warning: ${ex.message}") }
-        try { webSurfaceTexture.release() } catch (ex: Exception) { Log.w("HyperDroidGL", "webSurfaceTexture release warning: ${ex.message}") }
+        try { if (webTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(webTexId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteWebTex warning: ${ex.message}") }
+        try { if (bgTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(bgTexId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteBgTex warning: ${ex.message}") }
+        try { if (::webSurface.isInitialized) webSurface.release() } catch (ex: Exception) { Log.w("HyperDroidGL", "webSurface release warning: ${ex.message}") }
+        try { if (::webSurfaceTexture.isInitialized) webSurfaceTexture.release() } catch (ex: Exception) { Log.w("HyperDroidGL", "webSurfaceTexture release warning: ${ex.message}") }
         try { bgSurface?.release() } catch (ex: Exception) { Log.w("HyperDroidGL", "bgSurface release warning: ${ex.message}") }
         try { bgSurfaceTexture?.release() } catch (ex: Exception) { Log.w("HyperDroidGL", "bgSurfaceTexture release warning: ${ex.message}") }
         try { callbackThread?.quitSafely() } catch (ex: Exception) { Log.w("HyperDroidGL", "callbackThread quit warning: ${ex.message}") }
         callbackThread = null
+        isContextCurrent = false
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
             EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)

@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Clipboard } from '@capacitor/clipboard';
 import { selectActiveProject, useStudioStore, type BeatGridDivision } from '../store/useStudioStore';
 import { isAndroidNative, pickNativeMedia } from '../engine/nativeBridge';
 import { formatBytes } from '../engine/preflightAudit';
 import { computeAudioWaveformPeaks } from '../engine/audioWaveform';
 import { readStereoMeterDb } from '../engine/audioMeterBridge';
 import { formatSmpteTimecode } from '../engine/hyperSandbox';
+import { copyTextSafe } from '../services/aiStudioService';
 import type { MediaKind } from '../types/project';
 import { CopyIcon, FlagIcon, MuteIcon, PlusIcon, TrashIcon, VolumeIcon } from './Icons';
 
@@ -22,9 +22,56 @@ function dbToPercent(db: number): number {
   return Math.max(0, Math.min(100, ((db + 60) / 63) * 100));
 }
 
+// Isolated so the 60fps meter poll re-renders only these two bars, not the whole Audio screen.
+const StereoVuMeter: React.FC = () => {
+  const isPlaying = useStudioStore((s) => s.isPlaying);
+  const masterGainDb = useStudioStore((s) => s.masterGainDb);
+  const masterMuted = useStudioStore((s) => s.masterMuted);
+  const monoSum = useStudioStore((s) => s.monoSum);
+  const [meter, setMeter] = useState({ leftDb: -60, rightDb: -60 });
+
+  useEffect(() => {
+    if (!isPlaying || masterMuted) {
+      setMeter({ leftDb: -60, rightDb: -60 });
+      return;
+    }
+    let rafId = 0;
+    const poll = () => {
+      setMeter(readStereoMeterDb(true, masterMuted, masterGainDb));
+      rafId = requestAnimationFrame(poll);
+    };
+    rafId = requestAnimationFrame(poll);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, masterMuted, masterGainDb]);
+
+  const rightDb = monoSum ? meter.leftDb : meter.rightDb;
+  return (
+    <>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <span className="tabular" style={{ width: '14px', fontSize: '11px', color: 'var(--outline)' }}>L</span>
+        <div className="vu-meter-track" role="meter" aria-label="Level audio kiri" aria-valuemin={-60} aria-valuemax={3} aria-valuenow={Math.round(meter.leftDb)}>
+          <div className="vu-meter-fill" style={{ width: `${dbToPercent(meter.leftDb)}%` }} />
+        </div>
+        <span className="tabular" style={{ width: '48px', textAlign: 'right', fontSize: '11px', color: 'var(--primary)' }}>
+          {meter.leftDb.toFixed(1)} dB
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <span className="tabular" style={{ width: '14px', fontSize: '11px', color: 'var(--outline)' }}>R</span>
+        <div className="vu-meter-track" role="meter" aria-label="Level audio kanan" aria-valuemin={-60} aria-valuemax={3} aria-valuenow={Math.round(rightDb)}>
+          <div className="vu-meter-fill" style={{ width: `${dbToPercent(rightDb)}%` }} />
+        </div>
+        <span className="tabular" style={{ width: '48px', textAlign: 'right', fontSize: '11px', color: 'var(--primary)' }}>
+          {rightDb.toFixed(1)} dB
+        </span>
+      </div>
+    </>
+  );
+};
+
 export const AudioEngineScreen: React.FC = () => {
   const project = useStudioStore(selectActiveProject);
-  const isPlaying = useStudioStore((s) => s.isPlaying);
   const currentTimeSec = useStudioStore((s) => s.currentTimeSec);
   const masterGainDb = useStudioStore((s) => s.masterGainDb);
   const masterMuted = useStudioStore((s) => s.masterMuted);
@@ -44,8 +91,9 @@ export const AudioEngineScreen: React.FC = () => {
   const removeMediaAlias = useStudioStore((s) => s.removeMediaAlias);
   const setStatusBanner = useStudioStore((s) => s.setStatusBanner);
 
-  const [meter, setMeter] = useState({ leftDb: -60, rightDb: -60 });
   const [waveforms, setWaveforms] = useState<Record<string, number[]>>({});
+  const requestedWaveformsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
   const [selectedKind, setSelectedKind] = useState<MediaKind>('audio-bgm');
   const [customAlias, setCustomAlias] = useState('./audio.mp3');
   const [tapTimestamps, setTapTimestamps] = useState<number[]>([]);
@@ -57,32 +105,33 @@ export const AudioEngineScreen: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!isPlaying || masterMuted) {
-      setMeter({ leftDb: -60, rightDb: -60 });
-      return;
-    }
-    let rafId = 0;
-    const poll = () => {
-      setMeter(readStereoMeterDb(true, masterMuted, masterGainDb));
-      rafId = requestAnimationFrame(poll);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
     };
-    rafId = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, masterMuted, masterGainDb]);
+  }, []);
 
   useEffect(() => {
-    let alive = true;
     for (const track of audioTracks) {
-      if (!track.uri || waveforms[track.id]) continue;
-      void computeAudioWaveformPeaks(track.uri, 56).then((peaks) => {
-        if (!alive || peaks.length === 0) return;
-        setWaveforms((prev) => ({ ...prev, [track.id]: peaks }));
-      });
+      if (!track.uri) continue;
+      const reqKey = `${track.id}|${track.uri}`;
+      if (requestedWaveformsRef.current.has(reqKey)) continue;
+      requestedWaveformsRef.current.add(reqKey);
+      void computeAudioWaveformPeaks(track.uri, 56)
+        .then((peaks) => {
+          if (peaks.length === 0) {
+            requestedWaveformsRef.current.delete(reqKey);
+            return;
+          }
+          if (!mountedRef.current) return;
+          setWaveforms((prev) => ({ ...prev, [track.id]: peaks }));
+        })
+        .catch((err) => {
+          requestedWaveformsRef.current.delete(reqKey);
+          console.warn('[HyperDroid Waveform] compute peaks failed:', err);
+        });
     }
-    return () => {
-      alive = false;
-    };
-  }, [audioTracks, waveforms]);
+  }, [audioTracks]);
 
   function handleKindChange(nextKind: MediaKind) {
     setSelectedKind(nextKind);
@@ -152,14 +201,11 @@ export const AudioEngineScreen: React.FC = () => {
     const lines = project.mediaAliases.map((m) => `${m.alias} (${m.kind}: ${m.fileName})`);
     const text = lines.length > 0 ? lines.join('\n') : 'Belum ada file media yang terpasang.';
     try {
-      await Clipboard.write({ string: text });
-    } catch (clipErr) {
-      console.warn('[HyperDroid Clipboard] Capacitor clipboard unavailable, using navigator:', clipErr);
-      await navigator.clipboard.writeText(text).catch((navErr) => {
-        console.warn('[HyperDroid Clipboard] Navigator clipboard failed:', navErr);
-      });
+      await copyTextSafe(text);
+      setStatusBanner({ kind: 'info', text: 'Daftar path media disalin.' });
+    } catch (err) {
+      setStatusBanner({ kind: 'error', text: `Gagal menyalin: ${err instanceof Error ? err.message : String(err)}` });
     }
-    setStatusBanner({ kind: 'info', text: 'Daftar path media disalin.' });
   }
 
   function handleTapTempo() {
@@ -437,25 +483,7 @@ export const AudioEngineScreen: React.FC = () => {
                 </span>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span className="tabular" style={{ width: '14px', fontSize: '11px', color: 'var(--outline)' }}>L</span>
-                <div className="vu-meter-track" role="meter" aria-label="Level audio kiri" aria-valuemin={-60} aria-valuemax={3} aria-valuenow={Math.round(meter.leftDb)}>
-                  <div className="vu-meter-fill" style={{ width: `${dbToPercent(meter.leftDb)}%` }} />
-                </div>
-                <span className="tabular" style={{ width: '48px', textAlign: 'right', fontSize: '11px', color: 'var(--primary)' }}>
-                  {meter.leftDb.toFixed(1)} dB
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span className="tabular" style={{ width: '14px', fontSize: '11px', color: 'var(--outline)' }}>R</span>
-                <div className="vu-meter-track" role="meter" aria-label="Level audio kanan" aria-valuemin={-60} aria-valuemax={3} aria-valuenow={Math.round(meter.rightDb)}>
-                  <div className="vu-meter-fill" style={{ width: `${dbToPercent(monoSum ? meter.leftDb : meter.rightDb)}%` }} />
-                </div>
-                <span className="tabular" style={{ width: '48px', textAlign: 'right', fontSize: '11px', color: 'var(--primary)' }}>
-                  {(monoSum ? meter.leftDb : meter.rightDb).toFixed(1)} dB
-                </span>
-              </div>
+              <StereoVuMeter />
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'nowrap' }}>

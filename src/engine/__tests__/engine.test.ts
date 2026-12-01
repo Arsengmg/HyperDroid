@@ -391,4 +391,136 @@ describe('Native PNG Snapshot Payload & Dimensions', () => {
     expect(buildNativeFrameCapturePayload(landscapeProject, 99).currentTimeSec).toBe(12);
     expect(buildNativeFrameCapturePayload(landscapeProject, -2).currentTimeSec).toBe(0);
   });
+
+  it('keeps preflight totalFrames finite and blocks zero/NaN duration or fps', () => {
+    const project = STARTER_TEMPLATES[0];
+    const baseCaps: DeviceCapabilities = {
+      isNative: true,
+      platform: 'android',
+      selectedCodec: 'c2.qti.avc.encoder',
+      hardwareAccelerated: true,
+      hevcSupported: true,
+      maxWidth: 3840,
+      maxHeight: 2160,
+      freeStorageBytes: 10_000_000_000,
+      totalRamBytes: 12_000_000_000,
+      availRamBytes: 5_000_000_000,
+      thermalStatus: 'NOMINAL',
+      androidSdkInt: 35
+    };
+    const zeroDurConfig: RenderConfig = {
+      presetId: 'social-pro',
+      width: 1920,
+      height: 1080,
+      fps: 0,
+      durationSec: 0,
+      bitrateMbps: 12,
+      codec: 'h264',
+      transparentOverlay: false,
+      bgVideoAlias: null,
+      bgmAlias: null,
+      seed: 1,
+      colorGrade: NEUTRAL_COLOR_GRADE,
+      motionBlur: DEFAULT_MOTION_BLUR
+    };
+    const r0 = runPreflightAudit(project, zeroDurConfig, baseCaps);
+    expect(r0.totalFrames).toBe(0);
+    expect(Number.isFinite(r0.totalFrames)).toBe(true);
+    expect(r0.canRender).toBe(false);
+
+    const badFpsReport = runPreflightAudit(project, { ...zeroDurConfig, durationSec: 5, fps: 0 }, baseCaps);
+    expect(badFpsReport.totalFrames).toBe(0);
+    expect(badFpsReport.canRender).toBe(false);
+    expect(badFpsReport.issues.some((i) => i.code === 'FPS_RANGE')).toBe(true);
+  });
+
+  it('uses gl.finish() only on frame 0 warmup and gl.flush() on steady-state frames and HYPER_SEEK', async () => {
+    let finishCalls = 0;
+    let flushCalls = 0;
+    const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+
+    const fakeDoc: Record<string, unknown> = {
+      readyState: 'loading',
+      fonts: null,
+      createElement: () => ({ style: {} }),
+      head: { appendChild: () => {} },
+      body: { appendChild: () => {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      elementFromPoint: () => null,
+      getAnimations: () => []
+    };
+
+    const fakeWin: Record<string, unknown> = {
+      __HYPERDROID_NATIVE_RENDER__: true,
+      __HYPERDROID_DURATION_SEC__: 10,
+      document: fakeDoc,
+      console,
+      performance: { now: () => 0 },
+      requestAnimationFrame: (cb: (ts: number) => void) => {
+        cb(0);
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: (fn: () => void) => {
+        void fn;
+        return 1;
+      },
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      addEventListener: (name: string, fn: (ev: unknown) => void) => {
+        if (!listeners[name]) listeners[name] = [];
+        listeners[name].push(fn);
+      },
+      dispatchEvent: () => true,
+      parent: { postMessage: () => {} },
+      HyperDroidNative: { onFrameReady: () => {}, onDurationDetected: () => {} }
+    };
+    fakeWin.window = fakeWin;
+    fakeWin.self = fakeWin;
+
+    const FakeCanvas = function () {};
+    FakeCanvas.prototype = {
+      getContext: () => ({
+        finish: () => { finishCalls += 1; },
+        flush: () => { flushCalls += 1; }
+      })
+    };
+
+    new Function('window', 'document', 'HTMLCanvasElement', HYPER_SANDBOX_SCRIPT)(
+      fakeWin,
+      fakeDoc,
+      FakeCanvas
+    );
+
+    const canvas = new (FakeCanvas as unknown as new () => { getContext: (t: string) => unknown })();
+    canvas.getContext('webgl2');
+
+    fakeDoc.readyState = 'complete';
+    listeners.load?.forEach((fn) => fn({}));
+
+    const api = fakeWin.__HYPERDROID__ as {
+      renderFrame: (idx: number, t: number, id: number, primary: boolean) => void;
+    };
+
+    api.renderFrame(0, 0, 1, true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(finishCalls).toBe(1);
+    expect(flushCalls).toBe(0);
+
+    api.renderFrame(1, 1 / 30, 2, true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(finishCalls).toBe(1);
+    expect(flushCalls).toBe(1);
+
+    listeners.message?.forEach((fn) =>
+      fn({ data: { type: 'HYPER_SEEK', timeSec: 1.5, fps: 30, seed: 1, resetSeed: false } })
+    );
+    expect(finishCalls).toBe(1);
+    expect(flushCalls).toBe(2);
+  });
 });

@@ -11,8 +11,6 @@ const ASPECT_OPTIONS: AspectRatioId[] = ['9:16', '16:9', '21:9', '1:1'];
 
 export const CanvasStage: React.FC = () => {
   const project = useStudioStore(selectActiveProject);
-  const currentTimeSec = useStudioStore((s) => s.currentTimeSec);
-  const isPlaying = useStudioStore((s) => s.isPlaying);
   const activeTool = useStudioStore((s) => s.activeTool);
   const canvasZoom = useStudioStore((s) => s.canvasZoom);
   const showSafeGuides = useStudioStore((s) => s.showSafeGuides);
@@ -111,12 +109,14 @@ export const CanvasStage: React.FC = () => {
     if (!win) return;
     const st = useStudioStore.getState();
     const active = st.projects.find((p) => p.id === st.activeProjectId);
+    const safeTimeSec = Number.isFinite(st.currentTimeSec) && st.currentTimeSec >= 0 ? st.currentTimeSec : 0;
+    const safeFps = active && Number.isFinite(active.fps) && active.fps > 0 ? active.fps : 30;
     win.postMessage({ type: 'HYPER_SET_GRADE', grade: active?.colorGrade }, '*');
     win.postMessage(
       {
         type: 'HYPER_SEEK',
-        timeSec: st.currentTimeSec,
-        fps: active?.fps ?? 30,
+        timeSec: safeTimeSec,
+        fps: safeFps,
         seed: active?.seed ?? 1,
         resetSeed: false
       },
@@ -168,36 +168,56 @@ export const CanvasStage: React.FC = () => {
     iframeRef.current?.contentWindow?.postMessage({ type: 'HYPER_SET_GRADE', grade: project.colorGrade }, '*');
   }, [project.colorGrade]);
 
-  useEffect(() => {
-    iframeRef.current?.contentWindow?.postMessage(
-      {
-        type: 'HYPER_SEEK',
-        timeSec: currentTimeSec,
-        fps: project.fps,
-        seed: project.seed,
-        resetSeed: currentTimeSec === 0
-      },
-      '*'
-    );
+  const syncPlaybackToStage = useCallback(
+    (timeSec: number, playing: boolean) => {
+      const active = selectActiveProject(useStudioStore.getState());
+      const safeTimeSec = Number.isFinite(timeSec) && timeSec >= 0 ? timeSec : 0;
+      const safeFps = Number.isFinite(active.fps) && active.fps > 0 ? active.fps : 30;
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: 'HYPER_SEEK',
+          timeSec: safeTimeSec,
+          fps: safeFps,
+          seed: active.seed,
+          resetSeed: safeTimeSec === 0
+        },
+        '*'
+      );
 
-    const videoEl = bgVideoRef.current;
-    if (videoEl && bgVideoAlias?.uri) {
-      if (isPlaying) {
-        if (videoEl.paused) void videoEl.play().catch((err) => { console.warn('[HyperDroid Preview] bg video play deferred:', err); });
-      } else {
-        if (!videoEl.paused) videoEl.pause();
-        const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 1;
-        const target = currentTimeSec % dur;
-        if (Math.abs(videoEl.currentTime - target) > 0.04) {
-          try {
-            videoEl.currentTime = target;
-          } catch (err) {
-            console.warn('[HyperDroid Preview] bg video seek deferred:', err);
+      const videoEl = bgVideoRef.current;
+      if (videoEl && bgVideoAlias?.uri) {
+        if (playing) {
+          if (videoEl.paused) {
+            void videoEl.play().catch((err) => {
+              console.warn('[HyperDroid Preview] bg video play deferred:', err);
+            });
+          }
+        } else {
+          if (!videoEl.paused) videoEl.pause();
+          const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 1;
+          const target = safeTimeSec % dur;
+          if (Math.abs(videoEl.currentTime - target) > 0.04) {
+            try {
+              videoEl.currentTime = target;
+            } catch (err) {
+              console.warn('[HyperDroid Preview] bg video seek deferred:', err);
+            }
           }
         }
       }
-    }
-  }, [currentTimeSec, isPlaying, project.fps, project.seed, bgVideoAlias?.uri]);
+    },
+    [bgVideoAlias?.uri]
+  );
+
+  useEffect(() => {
+    const initial = useStudioStore.getState();
+    syncPlaybackToStage(initial.currentTimeSec, initial.isPlaying);
+    return useStudioStore.subscribe((state, prevState) => {
+      if (state.currentTimeSec !== prevState.currentTimeSec || state.isPlaying !== prevState.isPlaying) {
+        syncPlaybackToStage(state.currentTimeSec, state.isPlaying);
+      }
+    });
+  }, [project.fps, project.seed, syncPlaybackToStage]);
 
   useEffect(() => {
     (window as unknown as { __hyperPatchElementLive?: (id: string, patch: Record<string, unknown>) => void }).__hyperPatchElementLive =
@@ -269,7 +289,7 @@ export const CanvasStage: React.FC = () => {
     if (capturingPng) return;
     setCapturingPng(true);
     try {
-      const res = await capturePreviewFramePng(project, currentTimeSec);
+      const res = await capturePreviewFramePng(project, useStudioStore.getState().currentTimeSec);
       setStatusBanner({
         kind: 'pass',
         text: `Frame PNG disimpan: ${res.savedPath} (${res.width}x${res.height})`

@@ -26,6 +26,8 @@ class ChunkedVideoEncoder(
     private var muxer: MediaMuxer? = null
     private var trackIndex = -1
     private var muxerStarted = false
+    private var codecStarted = false
+    private var released = false
     private val drainBufferInfo = MediaCodec.BufferInfo()
 
     lateinit var inputSurface: Surface
@@ -149,6 +151,8 @@ class ChunkedVideoEncoder(
 
         inputSurface = activeCodec.createInputSurface()
         activeCodec.start()
+        codecStarted = true
+        released = false
         codec = activeCodec
         muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
             setOrientationHint(0)
@@ -160,6 +164,7 @@ class ChunkedVideoEncoder(
     }
 
     fun drain(endOfStream: Boolean) {
+        if (!codecStarted || released) return
         val activeCodec = codec ?: return
         val activeMuxer = muxer ?: return
         if (endOfStream) {
@@ -213,16 +218,23 @@ class ChunkedVideoEncoder(
     }
 
     fun finishAndRelease(hadError: Boolean = false) {
+        if (released) return
         var drainError: Throwable? = null
         try {
-            if (!hadError) {
+            if (!hadError && codecStarted) {
                 drain(endOfStream = true)
             }
         } catch (t: Throwable) {
             drainError = t
             Log.e("HyperDroidEncoder", "Encoder EOS drain failed: ${t.message}", t)
         } finally {
-            try { codec?.stop() } catch (ex: Exception) { Log.w("HyperDroidEncoder", "codec.stop warning: ${ex.message}") }
+            released = true
+            try {
+                if (codecStarted) codec?.stop()
+            } catch (ex: Exception) {
+                Log.w("HyperDroidEncoder", "codec.stop warning: ${ex.message}")
+            }
+            codecStarted = false
             try { codec?.release() } catch (ex: Exception) { Log.w("HyperDroidEncoder", "codec.release warning: ${ex.message}") }
             try {
                 if (::inputSurface.isInitialized) inputSurface.release()
@@ -234,6 +246,7 @@ class ChunkedVideoEncoder(
             } catch (ex: Exception) {
                 Log.w("HyperDroidEncoder", "muxer.stop warning: ${ex.message}")
             }
+            muxerStarted = false
             try { muxer?.release() } catch (ex: Exception) { Log.w("HyperDroidEncoder", "muxer.release warning: ${ex.message}") }
             codec = null
             muxer = null

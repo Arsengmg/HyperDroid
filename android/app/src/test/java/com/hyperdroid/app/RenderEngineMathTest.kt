@@ -250,4 +250,20 @@ class RenderEngineMathTest {
         assertTrue(HyperRenderPlugin.isBlockedInternalAuthority("com.hyperdroid.app.fileprovider", "com.hyperdroid.app"))
         assertFalse(HyperRenderPlugin.isBlockedInternalAuthority("com.android.providers.media.documents", "com.hyperdroid.app"))
     }
+
+    @Test
+    fun cancelAndMuxingEdgeCases_handleJobMatchingAndAudioMismatchCleanly() {
+        assertTrue(RenderForegroundService.shouldCancelJob("job-1", "job-1"))
+        assertTrue(RenderForegroundService.shouldCancelJob(null, "job-1"))
+        assertFalse(RenderForegroundService.shouldCancelJob("job-1", "job-2"))
+
+        // Fractional duration/fps frame duration & audio length clamping vs shorter audio EOF
+        assertEquals(33_333L, com.hyperdroid.app.render.LosslessSegmentStitcher.computeFrameDurationUs(30))
+        assertEquals(16_667L, com.hyperdroid.app.render.LosslessSegmentStitcher.computeFrameDurationUs(60))
+        val limitUs = com.hyperdroid.app.render.LosslessSegmentStitcher.computeAudioTrimLimitUs(75, 30) // 2.5s
+        assertEquals(2_499_975L, limitUs)
+        assertTrue(com.hyperdroid.app.render.LosslessSegmentStitcher.shouldIncludeAudioSample(1_200_000L, limitUs))
+        assertFalse(com.hyperdroid.app.render.LosslessSegmentStitcher.shouldIncludeAudioSample(3_000_000L, limitUs))
+        assertFalse(com.hyperdroid.app.render.LosslessSegmentStitcher.shouldIncludeAudioSample(-50L, limitUs))
+    }
 }

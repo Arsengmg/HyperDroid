@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Clipboard } from '@capacitor/clipboard';
 import { useStudioStore } from '../store/useStudioStore';
 import { isAndroidNative, startWifiPushServer, stopWifiPushServer } from '../engine/nativeBridge';
+import { copyTextSafe } from '../services/aiStudioService';
 
 export const WifiPushModal: React.FC = () => {
   const open = useStudioStore((s) => s.wifiModalOpen);
@@ -45,11 +45,11 @@ export const WifiPushModal: React.FC = () => {
 
   async function copyCommand() {
     try {
-      await Clipboard.write({ string: curlCmd });
-    } catch {
-      await navigator.clipboard.writeText(curlCmd).catch(() => {});
+      await copyTextSafe(curlCmd);
+      setStatusBanner({ kind: 'info', text: 'Copied Wi-Fi/ADB push command.' });
+    } catch (err) {
+      setStatusBanner({ kind: 'error', text: `Gagal menyalin perintah: ${err instanceof Error ? err.message : String(err)}` });
     }
-    setStatusBanner({ kind: 'info', text: 'Copied Wi-Fi/ADB push command.' });
   }
 
   return (

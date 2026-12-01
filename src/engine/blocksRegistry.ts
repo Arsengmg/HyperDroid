@@ -54,7 +54,7 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
     .accent-line { width: 100%; height: 4px; background: var(--accent, #2BD496); transform-origin: left center; }
     .sub { font-size: 4vw; line-height: 1.45; color: #D4D2CC; max-width: 90%; margin-top: 4vw; }
     .meter { display: grid; grid-template-columns: repeat(12, 1fr); gap: 1.2vw; height: 10vw; align-items: end; }
-    .bar { background: #34322F; height: 22%; }
+    .bar { background: #34322F; height: 100%; transform: scaleY(0.22); transform-origin: center bottom; will-change: transform; }
     .bar.hot { background: var(--accent, #2BD496); }
   </style>
 </head>
@@ -91,7 +91,7 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
       .from('.accent-line', { scaleX: 0.15, duration: 0.7 }, 0.5)
       .from('#sub-el', { y: 14, opacity: 0.2, duration: 0.7 }, 0.7)
       .to('.bar', {
-        height: function (idx) { return (32 + ((idx * 37) % 68)) + '%'; },
+        scaleY: function (idx) { return (32 + ((idx * 37) % 68)) / 100; },
         stagger: 0.05, duration: 0.9, yoyo: true, repeat: 4, ease: 'sine.inOut'
       }, 1.0)
       .to('#clip-hero', { opacity: 0.88, duration: 0.8 }, 8.0);
@@ -223,7 +223,7 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
     .bars { display: flex; flex-direction: column; gap: 3.5vh; }
     .row { display: grid; grid-template-columns: 28% 1fr 18%; align-items: center; gap: 3vw; font-family: 'IBM Plex Mono', monospace; font-size: 2.6vh; }
     .track { height: 4.5vh; background: #2A2927; border: 1px solid #34322F; overflow: hidden; }
-    .fill { height: 100%; background: #4BA3D2; width: 0%; }
+    .fill { height: 100%; width: 100%; background: #4BA3D2; transform: scaleX(0); transform-origin: left center; will-change: transform; }
     .fill.lead { background: #2BD496; }
   </style>
 </head>
@@ -244,7 +244,7 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
     var tl = gsap.timeline({ paused: true, defaults: { ease: 'power3.out' } });
     tl.from('#clip-title', { y: 24, opacity: 0, duration: 0.6 }, 0);
     document.querySelectorAll('.fill').forEach(function (el, idx) {
-      tl.to(el, { width: el.getAttribute('data-w'), duration: 1.4 }, 0.7 + idx * 0.35);
+      tl.to(el, { scaleX: (parseFloat(el.getAttribute('data-w')) || 0) / 100, duration: 1.4 }, 0.7 + idx * 0.35);
     });
     window.__timelines['main'] = tl;
   </script>
@@ -359,9 +359,7 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
     canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
     .hud {
       position: fixed; left: 5vw; bottom: 6vh; padding: 2.2vh 2.8vw;
-      background: rgba(26, 25, 24, 0.72);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
+      background: rgba(26, 25, 24, 0.88);
       border: 1px solid rgba(43, 212, 150, 0.65);
       border-radius: 8px;
       max-width: 72vw;

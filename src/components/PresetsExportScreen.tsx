@@ -58,7 +58,6 @@ function formatThermalLabel(status: string): string {
 
 export const PresetsExportScreen: React.FC = () => {
   const project = useStudioStore(selectActiveProject);
-  const currentTimeSec = useStudioStore((s) => s.currentTimeSec);
   const capabilities = useStudioStore((s) => s.capabilities);
   const telemetry = useStudioStore((s) => s.telemetry);
   const masterGainDb = useStudioStore((s) => s.masterGainDb);
@@ -271,7 +270,7 @@ export const PresetsExportScreen: React.FC = () => {
     if (savingPng) return;
     setSavingPng(true);
     try {
-      const res = await capturePreviewFramePng(project, currentTimeSec);
+      const res = await capturePreviewFramePng(project, useStudioStore.getState().currentTimeSec);
       setStatusBanner({
         kind: 'pass',
         text: `Frame PNG disimpan: ${res.savedPath} (${res.width}x${res.height})`

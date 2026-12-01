@@ -10,6 +10,19 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    sourcemap: false
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('@codemirror') || id.includes('@lezer')) {
+            return 'vendor-codemirror';
+          }
+          if (id.includes('jszip')) {
+            return 'vendor-jszip';
+          }
+          return undefined;
+        }
+      }
+    }
   }
 });

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Clipboard } from '@capacitor/clipboard';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
 import { generateUniversalAiPrompt } from '../engine/promptGenerator';
+import { copyTextSafe } from '../services/aiStudioService';
 
 export const PromptGeneratorModal: React.FC = () => {
   const open = useStudioStore((s) => s.promptModalOpen);
@@ -37,9 +37,10 @@ export const PromptGeneratorModal: React.FC = () => {
 
   async function handleCopy() {
     try {
-      await Clipboard.write({ string: promptText });
-    } catch {
-      await navigator.clipboard.writeText(promptText).catch(() => {});
+      await copyTextSafe(promptText);
+    } catch (err) {
+      setStatusBanner({ kind: 'error', text: `Gagal menyalin prompt: ${err instanceof Error ? err.message : String(err)}` });
+      return;
     }
     setCopied(true);
     setStatusBanner({ kind: 'pass', text: 'Copied Universal AI Prompt to clipboard.' });
