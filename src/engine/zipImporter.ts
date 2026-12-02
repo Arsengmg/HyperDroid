@@ -101,6 +101,54 @@ export async function importProjectZip(file: File): Promise<HyperProject> {
     }
   }
 
+  async function readEntryBoundedBytes(entry: JSZip.JSZipObject): Promise<Uint8Array<ArrayBuffer>> {
+    const meta = (entry as unknown as { _data?: { uncompressedSize?: number } })._data;
+    if (meta && typeof meta.uncompressedSize === 'number' && meta.uncompressedSize >= 0) {
+      if (extractedBytesTotal + meta.uncompressedSize > MAX_UNCOMPRESSED_BYTES) {
+        throw new Error('ZIP uncompressed content exceeds 180 MB safety limit.');
+      }
+    }
+    const chunks: Uint8Array[] = [];
+    let entryBytes = 0;
+    await new Promise<void>((resolve, reject) => {
+      type StreamHelper = {
+        on: (ev: string, fn: (arg: unknown) => void) => void;
+        pause: () => void;
+        resume: () => void;
+      };
+      const streamable = entry as JSZip.JSZipObject & {
+        internalStream: (type: 'uint8array') => StreamHelper;
+      };
+      const stream = streamable.internalStream('uint8array');
+      stream.on('data', (rawChunk: unknown) => {
+        const chunk = rawChunk as Uint8Array;
+        entryBytes += chunk.byteLength;
+        if (extractedBytesTotal + entryBytes > MAX_UNCOMPRESSED_BYTES) {
+          stream.pause();
+          reject(new Error('ZIP uncompressed content exceeds 180 MB safety limit.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on('error', (err: unknown) => reject(err));
+      stream.on('end', () => resolve());
+      stream.resume();
+    });
+    assertBudget(entryBytes);
+    const out = new Uint8Array(new ArrayBuffer(entryBytes));
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
+  }
+
+  async function readEntryBoundedText(entry: JSZip.JSZipObject): Promise<string> {
+    const bytes = await readEntryBoundedBytes(entry);
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+
   const firstSegments = new Set(validPaths.map((p) => p.split('/')[0]));
   const hasSingleRoot = firstSegments.size === 1 && validPaths.every((p) => p.includes('/'));
   const stripPrefix = hasSingleRoot ? `${Array.from(firstSegments)[0]}/` : '';
@@ -112,118 +160,146 @@ export async function importProjectZip(file: File): Promise<HyperProject> {
   let manifestName = file.name.replace(/\.(hfproj\.)?zip$/i, '');
   let manifestFps = 30;
   let manifestDuration = 10;
+  let hasManifestDuration = false;
   let manifestAspect: HyperProject['aspectRatio'] = '9:16';
+  let manifestTransparent: boolean | undefined;
+  let manifestColorGrade = { ...NEUTRAL_COLOR_GRADE };
+  let manifestMotionBlur = { ...DEFAULT_MOTION_BLUR };
+  let manifestSeed = 133742;
+  let manifestBeatMarkers: HyperProject['beatMarkers'] = [];
 
   const mediaAliases: MediaAlias[] = [];
   let hasBgm = false;
 
-  for (const fullPath of validPaths) {
-    const cleanRel = stripPrefix && fullPath.startsWith(stripPrefix)
-      ? fullPath.slice(stripPrefix.length)
-      : fullPath;
-    const baseName = cleanRel.split('/').pop() || cleanRel;
-    const lowerRel = cleanRel.toLowerCase();
-    const entry = zip.file(fullPath);
-    if (!entry) continue;
+  try {
+    for (const fullPath of validPaths) {
+      const cleanRel = stripPrefix && fullPath.startsWith(stripPrefix)
+        ? fullPath.slice(stripPrefix.length)
+        : fullPath;
+      const baseName = cleanRel.split('/').pop() || cleanRel;
+      const lowerRel = cleanRel.toLowerCase();
+      const entry = zip.file(fullPath);
+      if (!entry) continue;
 
-    if (lowerRel === 'index.html' || (indexHtml === '' && lowerRel.endsWith('.html'))) {
-      indexHtml = await entry.async('string');
-      assertBudget(indexHtml.length);
-      continue;
-    }
-    if (lowerRel === 'style.css' || lowerRel === 'styles.css' || (styleCss === '' && lowerRel.endsWith('.css'))) {
-      styleCss = await entry.async('string');
-      assertBudget(styleCss.length);
-      continue;
-    }
-    if (lowerRel === 'script.js' || lowerRel === 'main.js' || (scriptJs === '' && lowerRel.endsWith('.js'))) {
-      scriptJs = await entry.async('string');
-      assertBudget(scriptJs.length);
-      continue;
-    }
-    if (lowerRel === 'variables.json') {
-      variablesJson = await entry.async('string');
-      assertBudget(variablesJson.length);
-      continue;
-    }
-    if (lowerRel === 'hyperdroid.json' || lowerRel === 'project.json') {
-      try {
-        const metaRaw = await entry.async('string');
-        assertBudget(metaRaw.length);
-        const meta = JSON.parse(metaRaw);
-        if (typeof meta.name === 'string' && meta.name.trim()) manifestName = meta.name.trim().slice(0, 120);
-        if (typeof meta.fps === 'number' && Number.isFinite(meta.fps) && meta.fps > 0) {
-          manifestFps = Math.max(1, Math.min(60, Math.round(meta.fps)));
-        }
-        if (typeof meta.durationSec === 'number' && Number.isFinite(meta.durationSec) && meta.durationSec >= 0.5) {
-          manifestDuration = meta.durationSec;
-        }
-        if (meta.aspectRatio === '9:16' || meta.aspectRatio === '16:9' || meta.aspectRatio === '21:9' || meta.aspectRatio === '1:1') {
-          manifestAspect = meta.aspectRatio;
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.includes('180 MB')) throw err;
-        console.warn('[HyperDroid ZIP] Optional manifest JSON invalid, ignoring metadata override:', err);
+      if (lowerRel === 'index.html' || (indexHtml === '' && lowerRel.endsWith('.html'))) {
+        indexHtml = await readEntryBoundedText(entry);
+        continue;
       }
-      continue;
-    }
-
-    const mediaInfo = classifyMediaKind(baseName);
-    if (mediaInfo) {
-      const blob = await entry.async('blob');
-      assertBudget(blob.size);
-      const typedBlob = new Blob([blob], { type: mediaInfo.mimeType });
-      const blobUrl = URL.createObjectURL(typedBlob);
-      let kind = mediaInfo.kind;
-      if (kind === 'audio-bgm') {
-        if (hasBgm) kind = 'audio-sfx';
-        else hasBgm = true;
+      if (lowerRel === 'style.css' || lowerRel === 'styles.css' || (styleCss === '' && lowerRel.endsWith('.css') && !lowerRel.startsWith('vendor/'))) {
+        styleCss = await readEntryBoundedText(entry);
+        continue;
       }
-      mediaAliases.push({
-        id: `media-${crypto.randomUUID().slice(0, 8)}`,
-        alias: `./${cleanRel}`,
-        fileName: baseName,
-        kind,
-        mimeType: mediaInfo.mimeType,
-        sizeBytes: blob.size,
-        uri: blobUrl,
-        volume: 1.0,
-        startTimeSec: 0
-      });
+      if (lowerRel === 'script.js' || lowerRel === 'main.js' || (scriptJs === '' && lowerRel.endsWith('.js') && !lowerRel.startsWith('vendor/'))) {
+        scriptJs = await readEntryBoundedText(entry);
+        continue;
+      }
+      if (lowerRel === 'variables.json') {
+        variablesJson = await readEntryBoundedText(entry);
+        continue;
+      }
+      if (lowerRel === 'hyperdroid.json' || lowerRel === 'project.json') {
+        try {
+          const metaRaw = await readEntryBoundedText(entry);
+          const meta = JSON.parse(metaRaw);
+          if (typeof meta.name === 'string' && meta.name.trim()) manifestName = meta.name.trim().slice(0, 120);
+          if (typeof meta.fps === 'number' && Number.isFinite(meta.fps) && meta.fps > 0) {
+            manifestFps = Math.max(1, Math.min(60, Math.round(meta.fps)));
+          }
+          if (typeof meta.durationSec === 'number' && Number.isFinite(meta.durationSec) && meta.durationSec >= 0.5) {
+            manifestDuration = meta.durationSec;
+            hasManifestDuration = true;
+          }
+          if (meta.aspectRatio === '9:16' || meta.aspectRatio === '16:9' || meta.aspectRatio === '21:9' || meta.aspectRatio === '1:1') {
+            manifestAspect = meta.aspectRatio;
+          }
+          if (typeof meta.transparentOverlay === 'boolean') {
+            manifestTransparent = meta.transparentOverlay;
+          }
+          if (meta.colorGrade && typeof meta.colorGrade === 'object') {
+            manifestColorGrade = { ...NEUTRAL_COLOR_GRADE, ...meta.colorGrade };
+          }
+          if (meta.motionBlur && typeof meta.motionBlur === 'object') {
+            manifestMotionBlur = { ...DEFAULT_MOTION_BLUR, ...meta.motionBlur };
+          }
+          if (typeof meta.seed === 'number' && Number.isFinite(meta.seed)) {
+            manifestSeed = Math.trunc(meta.seed);
+          }
+          if (Array.isArray(meta.beatMarkers)) {
+            manifestBeatMarkers = meta.beatMarkers.filter(
+              (bm: unknown): bm is HyperProject['beatMarkers'][number] =>
+                Boolean(bm && typeof bm === 'object' && typeof (bm as { timeSec?: unknown }).timeSec === 'number')
+            );
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('180 MB')) throw err;
+          console.warn('[HyperDroid ZIP] Optional manifest JSON invalid, ignoring metadata override:', err);
+        }
+        continue;
+      }
+
+      const mediaInfo = classifyMediaKind(baseName);
+      if (mediaInfo) {
+        const bytes = await readEntryBoundedBytes(entry);
+        const typedBlob = new Blob([bytes], { type: mediaInfo.mimeType });
+        const blobUrl = URL.createObjectURL(typedBlob);
+        let kind = mediaInfo.kind;
+        if (kind === 'audio-bgm') {
+          if (hasBgm) kind = 'audio-sfx';
+          else hasBgm = true;
+        }
+        mediaAliases.push({
+          id: `media-${crypto.randomUUID().slice(0, 8)}`,
+          alias: `./${cleanRel}`,
+          fileName: baseName,
+          kind,
+          mimeType: mediaInfo.mimeType,
+          sizeBytes: bytes.byteLength,
+          uri: blobUrl,
+          volume: 1.0,
+          startTimeSec: 0
+        });
+      }
     }
+
+    if (!indexHtml && !scriptJs) {
+      throw new Error('ZIP archive must contain an index.html or script.js file.');
+    }
+
+    const allSource = `${indexHtml}\n${styleCss}\n${scriptJs}`;
+    const { detectedLibraries } = analyzeLibrariesAndUrls(allSource);
+    const estDuration = estimateDurationSec(allSource);
+    const isSingle = Boolean(indexHtml) && !styleCss && !scriptJs;
+
+    return {
+      id: `proj-${crypto.randomUUID().slice(0, 8)}`,
+      name: manifestName || 'Imported ZIP Project',
+      updatedAt: Date.now(),
+      codeMode: isSingle ? 'single-html' : 'split-tabs',
+      singleHtml: isSingle ? indexHtml : '',
+      indexHtml: isSingle ? '' : indexHtml || '<div id="app"></div>',
+      styleCss: isSingle ? '' : styleCss,
+      scriptJs: isSingle ? '' : scriptJs,
+      variablesJson,
+      aspectRatio: manifestAspect,
+      fps: manifestFps,
+      durationSec: hasManifestDuration ? manifestDuration : (estDuration ?? manifestDuration),
+      seed: manifestSeed,
+      transparentOverlay: manifestTransparent ?? mediaAliases.some((m) => m.kind === 'video-bg'),
+      colorGrade: manifestColorGrade,
+      motionBlur: manifestMotionBlur,
+      mediaAliases,
+      beatMarkers: manifestBeatMarkers,
+      detectedLibraries,
+      sourceOrigin: 'zip-import'
+    };
+  } catch (err) {
+    for (const m of mediaAliases) {
+      if (m.uri.startsWith('blob:')) {
+        URL.revokeObjectURL(m.uri);
+      }
+    }
+    throw err;
   }
-
-  if (!indexHtml && !scriptJs) {
-    throw new Error('ZIP archive must contain an index.html or script.js file.');
-  }
-
-  const allSource = `${indexHtml}\n${styleCss}\n${scriptJs}`;
-  const { detectedLibraries } = analyzeLibrariesAndUrls(allSource);
-  const estDuration = estimateDurationSec(allSource);
-  const isSingle = Boolean(indexHtml) && !styleCss && !scriptJs;
-
-  return {
-    id: `proj-${crypto.randomUUID().slice(0, 8)}`,
-    name: manifestName || 'Imported ZIP Project',
-    updatedAt: Date.now(),
-    codeMode: isSingle ? 'single-html' : 'split-tabs',
-    singleHtml: isSingle ? indexHtml : '',
-    indexHtml: isSingle ? '' : indexHtml || '<div id="app"></div>',
-    styleCss: isSingle ? '' : styleCss,
-    scriptJs: isSingle ? '' : scriptJs,
-    variablesJson,
-    aspectRatio: manifestAspect,
-    fps: manifestFps,
-    durationSec: estDuration ?? manifestDuration,
-    seed: 133742,
-    transparentOverlay: mediaAliases.some((m) => m.kind === 'video-bg'),
-    colorGrade: { ...NEUTRAL_COLOR_GRADE },
-    motionBlur: { ...DEFAULT_MOTION_BLUR },
-    mediaAliases,
-    beatMarkers: [],
-    detectedLibraries,
-    sourceOrigin: 'zip-import'
-  };
 }
 
 export async function exportProjectAsZip(project: HyperProject): Promise<Blob> {
@@ -239,7 +315,8 @@ export async function exportProjectAsZip(project: HyperProject): Promise<Blob> {
         transparentOverlay: project.transparentOverlay,
         colorGrade: project.colorGrade,
         motionBlur: project.motionBlur,
-        seed: project.seed
+        seed: project.seed,
+        beatMarkers: project.beatMarkers
       },
       null,
       2

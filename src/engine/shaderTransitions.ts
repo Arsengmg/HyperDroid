@@ -60,7 +60,7 @@ export const SHADER_TRANSITION_CATALOG: ShaderTransitionMeta[] = [
  * Offline WebGL shader transition runtime bundled as public/vendor/hyper-shaders.js
  * and android/app/src/main/assets/vendor/hyper-shaders.js.
  */
-export const HYPER_SHADERS_SCRIPT = `(function () {
+export const HYPER_SHADERS_SCRIPT = String.raw`(function () {
   if (window.HyperShaders) return;
 
   var COMMON_HDR = [
@@ -75,17 +75,17 @@ export const HYPER_SHADERS_SCRIPT = `(function () {
     'float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y); }',
     'float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<4;i++){ v+=a*vnoise(p); p*=2.03; a*=0.5; } return v; }',
     'vec3 scenePattern(vec2 uv, vec3 base, float phase){ float grid = step(0.96, fract(uv.x * 8.0)) + step(0.96, fract(uv.y * 12.0)); float grad = 0.65 + 0.35 * sin(uv.y * 3.14159 + phase); return base * grad + u_accent * grid * 0.14; }'
-  ].join('\\n');
+  ].join('\n');
 
   var FRAGS = {
-    'domain-warp': COMMON_HDR + '\\nvoid main(){ vec2 q=vec2(fbm(v_uv*3.0), fbm(v_uv*3.0+vec2(5.2,1.3))); float n=fbm(v_uv*3.0+q*2.5); vec2 wd=(q-0.5)*0.32; vec3 A=scenePattern(clamp(v_uv+wd*u_progress,0.0,1.0),u_from_color,0.0); vec3 B=scenePattern(clamp(v_uv-wd*(1.0-u_progress),0.0,1.0),u_to_color,1.6); float e=smoothstep(u_progress-0.08,u_progress+0.08,n); float em=smoothstep(0.09,0.0,abs(n-u_progress))*(1.0-step(1.0,u_progress)); gl_FragColor=vec4(mix(B,A,e)+u_accent*em*1.4,1.0); }',
-    'ridged-burn': COMMON_HDR + '\\nvoid main(){ float n=abs(fbm(v_uv*4.5)*2.0-1.0); vec3 A=scenePattern(v_uv,u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.4); float e=smoothstep(u_progress-0.05,u_progress+0.05,n); float heat=smoothstep(0.11,0.0,abs(n-u_progress))*(1.0-step(1.0,u_progress)); gl_FragColor=vec4(mix(B,A,e)+u_accent*heat*2.2,1.0); }',
-    'whip-pan': COMMON_HDR + '\\nvoid main(){ vec3 fromC=vec3(0.0); vec3 toC=vec3(0.0); float fo=u_progress*1.2; float to=(1.0-u_progress)*1.2; for(int i=0;i<8;i++){ float f=float(i)/8.0; fromC+=scenePattern(clamp(vec2(v_uv.x+fo+u_progress*0.07*f,v_uv.y),0.0,1.0),u_from_color,0.0); toC+=scenePattern(clamp(vec2(v_uv.x-to-(1.0-u_progress)*0.07*f,v_uv.y),0.0,1.0),u_to_color,1.5); } gl_FragColor=vec4(mix(fromC/8.0,toC/8.0,u_progress),1.0); }',
-    'sdf-iris': COMMON_HDR + '\\nvoid main(){ vec2 uv=(v_uv-0.5)*vec2(u_resolution.x/max(1.0,u_resolution.y),1.0); float d=length(uv); float rad=u_progress*1.15; float edge=smoothstep(rad+0.005,rad-0.005,d); float ring=exp(-abs(d-rad)*24.0)*u_progress*(1.0-u_progress)*4.0; vec3 A=scenePattern(v_uv,u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.2); gl_FragColor=vec4(mix(A,B,edge)+u_accent*ring*0.8,1.0); }',
-    'ripple-waves': COMMON_HDR + '\\nvoid main(){ vec2 uv=v_uv-0.5; float dist=length(uv); vec2 dir=normalize(uv+0.001); float w=exp(sin(dist*24.0-u_progress*12.0)-1.0); vec3 A=scenePattern(clamp(v_uv+dir*w*u_progress*0.05,0.0,1.0),u_from_color,0.0); vec3 B=scenePattern(clamp(v_uv-dir*w*(1.0-u_progress)*0.05,0.0,1.0),u_to_color,1.5); gl_FragColor=vec4(mix(A+u_accent*w*u_progress*0.2,B,u_progress),1.0); }',
-    'gravitational-lens': COMMON_HDR + '\\nvoid main(){ vec2 uv=v_uv-0.5; float dist=length(uv); float pull=u_progress*1.8; float warp=pull*0.24/(dist+0.12); vec3 A=scenePattern(clamp(v_uv-uv*warp,0.0,1.0),u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.8); float horizon=smoothstep(0.0,0.3,dist/(1.0-u_progress*0.8+0.001)); vec3 lensed=A*mix(1.0,horizon,smoothstep(0.0,0.35,u_progress)); gl_FragColor=vec4(mix(lensed,B,smoothstep(0.3,0.92,u_progress)),1.0); }',
-    'cinematic-zoom': COMMON_HDR + '\\nvoid main(){ vec2 d=v_uv-vec2(0.5); vec3 A=vec3(0.0); vec3 B=vec3(0.0); for(int i=0;i<8;i++){ float f=float(i)/8.0; A+=scenePattern(clamp(v_uv-d*u_progress*0.1*f,0.0,1.0),u_from_color,0.0); B+=scenePattern(clamp(v_uv+d*(1.0-u_progress)*0.08*f,0.0,1.0),u_to_color,1.6); } gl_FragColor=vec4(mix(A/8.0,B/8.0,smoothstep(0.25,0.85,u_progress)),1.0); }',
-    'cross-dissolve': COMMON_HDR + '\\nvoid main(){ vec3 A=scenePattern(v_uv,u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.5); gl_FragColor=vec4(mix(A,B,smoothstep(0.0,1.0,u_progress)),1.0); }'
+    'domain-warp': COMMON_HDR + '\nvoid main(){ vec2 q=vec2(fbm(v_uv*3.0), fbm(v_uv*3.0+vec2(5.2,1.3))); float n=fbm(v_uv*3.0+q*2.5); vec2 wd=(q-0.5)*0.32; vec3 A=scenePattern(clamp(v_uv+wd*u_progress,0.0,1.0),u_from_color,0.0); vec3 B=scenePattern(clamp(v_uv-wd*(1.0-u_progress),0.0,1.0),u_to_color,1.6); float e=smoothstep(u_progress-0.08,u_progress+0.08,n); float em=smoothstep(0.09,0.0,abs(n-u_progress))*(1.0-step(1.0,u_progress)); gl_FragColor=vec4(mix(B,A,e)+u_accent*em*1.4,1.0); }',
+    'ridged-burn': COMMON_HDR + '\nvoid main(){ float n=abs(fbm(v_uv*4.5)*2.0-1.0); vec3 A=scenePattern(v_uv,u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.4); float e=smoothstep(u_progress-0.05,u_progress+0.05,n); float heat=smoothstep(0.11,0.0,abs(n-u_progress))*(1.0-step(1.0,u_progress)); gl_FragColor=vec4(mix(B,A,e)+u_accent*heat*2.2,1.0); }',
+    'whip-pan': COMMON_HDR + '\nvoid main(){ vec3 fromC=vec3(0.0); vec3 toC=vec3(0.0); float fo=u_progress*1.2; float to=(1.0-u_progress)*1.2; for(int i=0;i<8;i++){ float f=float(i)/8.0; fromC+=scenePattern(clamp(vec2(v_uv.x+fo+u_progress*0.07*f,v_uv.y),0.0,1.0),u_from_color,0.0); toC+=scenePattern(clamp(vec2(v_uv.x-to-(1.0-u_progress)*0.07*f,v_uv.y),0.0,1.0),u_to_color,1.5); } gl_FragColor=vec4(mix(fromC/8.0,toC/8.0,u_progress),1.0); }',
+    'sdf-iris': COMMON_HDR + '\nvoid main(){ vec2 uv=(v_uv-0.5)*vec2(u_resolution.x/max(1.0,u_resolution.y),1.0); float d=length(uv); float rad=u_progress*1.15; float edge=smoothstep(rad+0.005,rad-0.005,d); float ring=exp(-abs(d-rad)*24.0)*u_progress*(1.0-u_progress)*4.0; vec3 A=scenePattern(v_uv,u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.2); gl_FragColor=vec4(mix(A,B,edge)+u_accent*ring*0.8,1.0); }',
+    'ripple-waves': COMMON_HDR + '\nvoid main(){ vec2 uv=v_uv-0.5; float dist=length(uv); vec2 dir=normalize(uv+0.001); float w=exp(sin(dist*24.0-u_progress*12.0)-1.0); vec3 A=scenePattern(clamp(v_uv+dir*w*u_progress*0.05,0.0,1.0),u_from_color,0.0); vec3 B=scenePattern(clamp(v_uv-dir*w*(1.0-u_progress)*0.05,0.0,1.0),u_to_color,1.5); gl_FragColor=vec4(mix(A+u_accent*w*u_progress*0.2,B,u_progress),1.0); }',
+    'gravitational-lens': COMMON_HDR + '\nvoid main(){ vec2 uv=v_uv-0.5; float dist=length(uv); float pull=u_progress*1.8; float warp=pull*0.24/(dist+0.12); vec3 A=scenePattern(clamp(v_uv-uv*warp,0.0,1.0),u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.8); float horizon=smoothstep(0.0,0.3,dist/(1.0-u_progress*0.8+0.001)); vec3 lensed=A*mix(1.0,horizon,smoothstep(0.0,0.35,u_progress)); gl_FragColor=vec4(mix(lensed,B,smoothstep(0.3,0.92,u_progress)),1.0); }',
+    'cinematic-zoom': COMMON_HDR + '\nvoid main(){ vec2 d=v_uv-vec2(0.5); vec3 A=vec3(0.0); vec3 B=vec3(0.0); for(int i=0;i<8;i++){ float f=float(i)/8.0; A+=scenePattern(clamp(v_uv-d*u_progress*0.1*f,0.0,1.0),u_from_color,0.0); B+=scenePattern(clamp(v_uv+d*(1.0-u_progress)*0.08*f,0.0,1.0),u_to_color,1.6); } gl_FragColor=vec4(mix(A/8.0,B/8.0,smoothstep(0.25,0.85,u_progress)),1.0); }',
+    'cross-dissolve': COMMON_HDR + '\nvoid main(){ vec3 A=scenePattern(v_uv,u_from_color,0.0); vec3 B=scenePattern(v_uv,u_to_color,1.5); gl_FragColor=vec4(mix(A,B,smoothstep(0.0,1.0,u_progress)),1.0); }'
   };
 
   function hexToRgb(hex) {
@@ -106,12 +106,30 @@ export const HYPER_SHADERS_SCRIPT = `(function () {
       var s = gl.createShader(type);
       gl.shaderSource(s, src);
       gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        var info = gl.getShaderInfoLog(s) || 'unknown shader error';
+        gl.deleteShader(s);
+        console.error('[HyperShaders] Shader compile failed:', info);
+        return null;
+      }
       return s;
     }
+    var vs = compile(gl.VERTEX_SHADER, vsSrc);
+    var fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return { render: function () {} };
+    }
     var prog = gl.createProgram();
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
     gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.error('[HyperShaders] Program link failed:', gl.getProgramInfoLog(prog) || 'unknown link error');
+      gl.deleteProgram(prog);
+      return { render: function () {} };
+    }
     gl.useProgram(prog);
 
     var buf = gl.createBuffer();

@@ -1,6 +1,14 @@
 import type { HyperProject, LintFinding } from '../types/project';
 import { applySourceHtmlToProject, getActiveSourceHtml } from './hyperframesContract';
 
+export function stripCommentsAndStringsForLoopScan(code: string): string {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/(^|[^:\\])\/\/[^\r\n]*/g, '$1 ')
+    .replace(/(["'`])(?:\\[\s\S]|(?!\1)[^\\])*\1/g, '""');
+}
+
 export function lintHyperframesProject(project: HyperProject): LintFinding[] {
   const findings: LintFinding[] = [];
   const html = getActiveSourceHtml(project);
@@ -109,13 +117,15 @@ export function lintHyperframesProject(project: HyperProject): LintFinding[] {
   }
 
   // HF008: Blocking infinite loops
-  if (/\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)/.test(fullSource)) {
+  const loopScanSource = stripCommentsAndStringsForLoopScan(fullSource);
+  if (/\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)/.test(loopScanSource)) {
+    const hasBreakOrReturn = /\b(?:break|return|yield|await)\b/.test(loopScanSource);
     findings.push({
       id: 'hf-008',
       ruleId: 'HF008',
-      severity: 'error',
+      severity: hasBreakOrReturn ? 'warn' : 'error',
       title: 'Unbounded synchronous loop detected',
-      detail: 'while(true) or for(;;) stalls the 5000ms WebView render fence.',
+      detail: 'while(true) or for(;;) stalls the 5000ms WebView render fence if it never yields or exits.',
       fixHint: 'Remove synchronous infinite loops.',
       autoFixable: false
     });
@@ -130,12 +140,12 @@ export function autoFixHyperframesContract(project: HyperProject): Partial<Hyper
 
   // Fix HF002: add default data-start / data-duration on .clip tags missing them
   html = html.replace(
-    /<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*\bclass\s*=\s*["'][^"']*\bclip\b[^"']*["'][^>]*)>/gi,
-    (_full, tag, attrs) => {
+    /<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*\bclass\s*=\s*["'][^"']*\bclip\b[^"']*["'][^>]*?)(\s*\/?)>/gi,
+    (_full, tag, attrs, selfClose: string) => {
       let nextAttrs = attrs;
       if (!/\bdata-start\s*=/i.test(nextAttrs)) nextAttrs += ' data-start="0"';
       if (!/\bdata-duration\s*=/i.test(nextAttrs)) nextAttrs += ` data-duration="${project.durationSec}"`;
-      return `<${tag}${nextAttrs}>`;
+      return `<${tag}${nextAttrs}${selfClose}>`;
     }
   );
 
@@ -159,12 +169,22 @@ export function autoFixHyperframesContract(project: HyperProject): Partial<Hyper
   html = html.replace(/\brepeat\s*:\s*-1\b/g, 'repeat: 2');
   js = js.replace(/\brepeat\s*:\s*-1\b/g, 'repeat: 2');
 
-  // Fix HF001: add data-composition-id on body if missing
-  if (!/data-composition-id\s*=/i.test(html) && /<body\b([^>]*)>/i.test(html)) {
-    html = html.replace(
-      /<body\b([^>]*)>/i,
-      `<body$1 data-composition-id="main" data-duration="${project.durationSec}" data-fps="${project.fps}">`
-    );
+  // Fix HF001: add data-composition-id on body (or root element in split-tabs) if missing
+  if (!/data-composition-id\s*=/i.test(html)) {
+    if (/<body\b([^>]*)>/i.test(html)) {
+      html = html.replace(
+        /<body\b([^>]*)>/i,
+        (_m, attrs: string) => `<body${attrs} data-composition-id="main" data-duration="${project.durationSec}" data-fps="${project.fps}">`
+      );
+    } else if (/<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*?)(\s*\/?)>/i.test(html)) {
+      html = html.replace(
+        /<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*?)(\s*\/?)>/i,
+        (_m, tag: string, attrs: string, selfClose: string) =>
+          `<${tag}${attrs} data-composition-id="main" data-duration="${project.durationSec}" data-fps="${project.fps}"${selfClose}>`
+      );
+    } else {
+      html = `<div id="app" data-composition-id="main" data-duration="${project.durationSec}" data-fps="${project.fps}">${html}</div>`;
+    }
   }
 
   return {

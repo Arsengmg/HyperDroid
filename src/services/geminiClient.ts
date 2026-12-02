@@ -48,6 +48,7 @@ export class GeminiApiError extends Error {
 }
 
 const SETTINGS_STORAGE_KEY = 'hyperdroid_ai_settings_v1';
+const SESSION_KEY_STORAGE = 'hyperdroid_ai_session_key_v1';
 const USAGE_STORAGE_KEY = 'hyperdroid_ai_daily_usage_v1';
 
 export const DEFAULT_MODEL_QUEUE: string[] = [
@@ -111,7 +112,14 @@ export function loadAiSettings(): AiStudioSettings {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return defaults;
 
-    const apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    let apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    if (!apiKey && typeof sessionStorage !== 'undefined') {
+      try {
+        apiKey = (sessionStorage.getItem(SESSION_KEY_STORAGE) || '').trim();
+      } catch {
+        // ignore sessionStorage errors
+      }
+    }
     const mode: AiStudioMode =
       parsed.mode === 'gemini' || parsed.mode === 'bridge'
         ? parsed.mode
@@ -138,9 +146,24 @@ export function loadAiSettings(): AiStudioSettings {
 }
 
 export function saveAiSettings(settings: AiStudioSettings): void {
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      if (settings.apiKey.trim()) {
+        sessionStorage.setItem(SESSION_KEY_STORAGE, settings.apiKey.trim());
+      } else {
+        sessionStorage.removeItem(SESSION_KEY_STORAGE);
+      }
+    } catch (err) {
+      console.warn('[HyperDroid Gemini] Gagal menyimpan API key ke sessionStorage:', err);
+    }
+  }
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    const sanitized =
+      typeof sessionStorage !== 'undefined'
+        ? { ...settings, apiKey: '' }
+        : settings;
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
   } catch (err) {
     console.warn('[HyperDroid Gemini] Gagal menyimpan pengaturan AI:', err);
   }
@@ -247,61 +270,75 @@ export async function discoverGeminiModels(
 
   const { signal, cleanup, didTimeout } = createLinkedController(25_000, externalSignal);
   try {
-    const url = 'https://generativelanguage.googleapis.com/v1beta/models';
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: { 'x-goog-api-key': trimmedKey },
-      signal
-    });
-
-    if (!resp.ok) {
-      const apiMsg = await parseGeminiErrorMessage(resp);
-      if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
-        throw new GeminiApiError(
-          'INVALID_KEY',
-          `API Key Gemini ditolak (${resp.status}). Periksa kembali kunci Anda: ${apiMsg}`,
-          { status: resp.status }
-        );
-      }
-      if (resp.status === 429) {
-        throw new GeminiApiError(
-          'QUOTA_EXCEEDED',
-          `Kuota pengecekan API sedang penuh (429): ${apiMsg}`,
-          { status: 429, suggestBridge: true }
-        );
-      }
-      throw new GeminiApiError('MODEL_UNAVAILABLE', `Gagal memuat daftar model Gemini: ${apiMsg}`, {
-        status: resp.status
-      });
-    }
-
-    let payload: { models?: unknown };
-    try {
-      payload = await resp.json();
-    } catch (jsonErr) {
-      throw new GeminiApiError(
-        'BAD_RESPONSE',
-        `Server Gemini mengembalikan format non-JSON yang tidak valid (${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}).`
-      );
-    }
-    const rawModels = Array.isArray(payload?.models) ? payload.models : [];
     const filtered: GeminiModelInfo[] = [];
+    const seenIds = new Set<string>();
+    let pageToken: string | undefined;
 
-    for (const item of rawModels) {
-      if (!item || typeof item !== 'object') continue;
-      const methods: string[] = Array.isArray(item.supportedGenerationMethods)
-        ? item.supportedGenerationMethods
-        : [];
-      if (!methods.includes('generateContent')) continue;
-      const rawName = typeof item.name === 'string' ? item.name : '';
-      const id = rawName.replace(/^models\//, '').trim();
-      if (!id || !id.toLowerCase().includes('gemini')) continue;
-      filtered.push({
-        id,
-        displayName: typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : id,
-        description: typeof item.description === 'string' ? item.description.trim() : '',
-        inputTokenLimit: typeof item.inputTokenLimit === 'number' ? item.inputTokenLimit : undefined
+    for (let page = 0; page < 5; page++) {
+      const qs = new URLSearchParams({ pageSize: '100' });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const url = `https://generativelanguage.googleapis.com/v1beta/models?${qs.toString()}`;
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': trimmedKey },
+        signal
       });
+
+      if (!resp.ok) {
+        const apiMsg = await parseGeminiErrorMessage(resp);
+        if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+          throw new GeminiApiError(
+            'INVALID_KEY',
+            `API Key Gemini ditolak (${resp.status}). Periksa kembali kunci Anda: ${apiMsg}`,
+            { status: resp.status }
+          );
+        }
+        if (resp.status === 429) {
+          throw new GeminiApiError(
+            'QUOTA_EXCEEDED',
+            `Kuota pengecekan API sedang penuh (429): ${apiMsg}`,
+            { status: 429, suggestBridge: true }
+          );
+        }
+        throw new GeminiApiError('MODEL_UNAVAILABLE', `Gagal memuat daftar model Gemini: ${apiMsg}`, {
+          status: resp.status
+        });
+      }
+
+      let payload: { models?: unknown; nextPageToken?: unknown };
+      try {
+        payload = await resp.json();
+      } catch (jsonErr) {
+        throw new GeminiApiError(
+          'BAD_RESPONSE',
+          `Server Gemini mengembalikan format non-JSON yang tidak valid (${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}).`
+        );
+      }
+      const rawModels = Array.isArray(payload?.models) ? payload.models : [];
+
+      for (const item of rawModels) {
+        if (!item || typeof item !== 'object') continue;
+        const methods: string[] = Array.isArray(item.supportedGenerationMethods)
+          ? item.supportedGenerationMethods
+          : [];
+        if (!methods.includes('generateContent')) continue;
+        const rawName = typeof item.name === 'string' ? item.name : '';
+        const id = rawName.replace(/^models\//, '').trim();
+        if (!id || !id.toLowerCase().includes('gemini') || seenIds.has(id)) continue;
+        seenIds.add(id);
+        filtered.push({
+          id,
+          displayName: typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : id,
+          description: typeof item.description === 'string' ? item.description.trim() : '',
+          inputTokenLimit: typeof item.inputTokenLimit === 'number' ? item.inputTokenLimit : undefined
+        });
+      }
+
+      if (typeof payload?.nextPageToken === 'string' && payload.nextPageToken.trim()) {
+        pageToken = payload.nextPageToken.trim();
+      } else {
+        break;
+      }
     }
 
     if (filtered.length === 0) {
@@ -428,7 +465,13 @@ export async function generateWithFallbackQueue(options: {
           );
         }
 
-        const isRetryableNextModel = resp.status === 429 || resp.status === 503 || resp.status === 404;
+        const isRetryableNextModel =
+          resp.status === 429 ||
+          resp.status === 404 ||
+          resp.status === 500 ||
+          resp.status === 502 ||
+          resp.status === 503 ||
+          resp.status === 504;
         if (isRetryableNextModel && i < queue.length - 1) {
           const nextModel = queue[i + 1];
           const reason = resp.status === 429 ? 'kuota penuh' : resp.status === 404 ? 'tidak tersedia' : 'sedang sibuk';
@@ -457,25 +500,64 @@ export async function generateWithFallbackQueue(options: {
       }
 
       let json: {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        candidates?: Array<{
+          finishReason?: string;
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
         usageMetadata?: { totalTokenCount?: number };
         promptFeedback?: { blockReason?: unknown };
       };
       try {
         json = await resp.json();
       } catch (jsonErr) {
+        if (i < queue.length - 1) {
+          const nextModel = queue[i + 1];
+          options.onStatus?.(`Respon ${modelId} tidak valid, beralih ke ${nextModel}...`, nextModel);
+          lastQuotaOrBusyError = new GeminiApiError(
+            'BAD_RESPONSE',
+            `Model ${modelId} mengembalikan respon non-JSON (${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}).`
+          );
+          continue;
+        }
         throw new GeminiApiError(
           'BAD_RESPONSE',
           `Model ${modelId} mengembalikan respon non-JSON (${jsonErr instanceof Error ? jsonErr.message : String(jsonErr)}).`
         );
       }
-      const parts = json?.candidates?.[0]?.content?.parts;
+      const candidate = json?.candidates?.[0];
+      const parts = candidate?.content?.parts;
       const text = Array.isArray(parts)
-        ? parts.map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim()
+        ? parts
+            .filter((p) => !p?.thought)
+            .map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : ''))
+            .join('\n')
+            .trim()
         : '';
+
+      if (candidate?.finishReason === 'MAX_TOKENS' && !/```[\s\S]*```/.test(text) && !/<\/html>/i.test(text)) {
+        if (i < queue.length - 1) {
+          const nextModel = queue[i + 1];
+          options.onStatus?.(`Output ${modelId} terpotong (MAX_TOKENS), beralih ke ${nextModel}...`, nextModel);
+          lastQuotaOrBusyError = new GeminiApiError(
+            'BAD_RESPONSE',
+            `Output ${modelId} terpotong batas token (MAX_TOKENS).`
+          );
+          continue;
+        }
+        throw new GeminiApiError(
+          'BAD_RESPONSE',
+          'Output Gemini terpotong karena batas MAX_TOKENS sebelum dokumen HTML selesai. Coba perpendek prompt atau ulangi.'
+        );
+      }
 
       if (!text) {
         const blockReason = json?.promptFeedback?.blockReason;
+        if (!blockReason && i < queue.length - 1) {
+          const nextModel = queue[i + 1];
+          options.onStatus?.(`Respon ${modelId} kosong, beralih ke ${nextModel}...`, nextModel);
+          lastQuotaOrBusyError = new GeminiApiError('BAD_RESPONSE', `Model ${modelId} mengembalikan respon kosong.`);
+          continue;
+        }
         throw new GeminiApiError(
           'BAD_RESPONSE',
           blockReason

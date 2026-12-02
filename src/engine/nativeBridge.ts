@@ -1,12 +1,25 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type {
   AspectRatioId,
+  ColorGradeSettings,
   DeviceCapabilities,
   HyperProject,
   RenderConfig,
   RenderTelemetry,
   WifiServerState
 } from '../types/project';
+
+export interface WifiPushedProjectPayload {
+  name: string;
+  codeMode: 'single-html' | 'split-tabs';
+  singleHtml?: string;
+  indexHtml?: string;
+  styleCss?: string;
+  scriptJs?: string;
+  variablesJson?: string;
+  durationSec?: number;
+  fps?: number;
+}
 
 export interface NativeFrameCapturePayload {
   htmlContent: string;
@@ -17,6 +30,7 @@ export interface NativeFrameCapturePayload {
   fps: number;
   durationSec: number;
   transparentOverlay: boolean;
+  colorGrade?: ColorGradeSettings;
   fileName: string;
   mediaAliases: Array<{
     alias: string;
@@ -53,7 +67,7 @@ export interface HyperRenderPluginInterface {
   }): Promise<{ jobId: string; started: boolean }>;
   cancelRender(options: { jobId: string }): Promise<{ cancelled: boolean }>;
   getRenderStatus(options: { jobId?: string }): Promise<RenderTelemetry>;
-  startWifiPushServer(options: { port?: number }): Promise<WifiServerState>;
+  startWifiPushServer(options: { port?: number; loopbackOnly?: boolean }): Promise<WifiServerState>;
   stopWifiPushServer(): Promise<{ stopped: boolean }>;
   getWifiPushStatus(): Promise<WifiServerState>;
   pickLocalMedia(options: { kind: string }): Promise<{
@@ -65,10 +79,6 @@ export interface HyperRenderPluginInterface {
     uri?: string;
   }>;
   shareVideoUri(options: { uri: string; title?: string }): Promise<{ shared: boolean }>;
-  saveImagePng(options: {
-    base64Data: string;
-    fileName: string;
-  }): Promise<{ saved: boolean; contentUri: string; displayPath: string; byteSize: number }>;
   captureFramePng(options: NativeFrameCapturePayload): Promise<NativeFrameCaptureResult>;
   addListener(
     eventName: 'renderTelemetry',
@@ -76,17 +86,7 @@ export interface HyperRenderPluginInterface {
   ): Promise<{ remove: () => Promise<void> }>;
   addListener(
     eventName: 'wifiProjectReceived',
-    listenerFunc: (payload: {
-      name: string;
-      codeMode: 'single-html' | 'split-tabs';
-      singleHtml?: string;
-      indexHtml?: string;
-      styleCss?: string;
-      scriptJs?: string;
-      variablesJson?: string;
-      durationSec?: number;
-      fps?: number;
-    }) => void
+    listenerFunc: (payload: WifiPushedProjectPayload) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -151,11 +151,21 @@ export async function cancelNativeRenderJob(jobId: string): Promise<void> {
   await HyperRenderNative.cancelRender({ jobId });
 }
 
-export async function startWifiPushServer(): Promise<WifiServerState> {
+export async function getNativeRenderStatus(jobId?: string): Promise<RenderTelemetry | null> {
+  if (!isAndroidNative()) return null;
+  return HyperRenderNative.getRenderStatus({ jobId });
+}
+
+export async function getWifiPushStatus(): Promise<WifiServerState | null> {
+  if (!isAndroidNative()) return null;
+  return HyperRenderNative.getWifiPushStatus();
+}
+
+export async function startWifiPushServer(port = 8765, loopbackOnly = true): Promise<WifiServerState> {
   if (!isAndroidNative()) {
     return {
       running: false,
-      port: 8765,
+      port,
       urls: [],
       token: 'ANDROID_APK_ONLY',
       lastReceivedName: null,
@@ -163,7 +173,7 @@ export async function startWifiPushServer(): Promise<WifiServerState> {
       error: 'Local HTTP Push Server binds inside the Android APK. Run on Android device or push via ADB.'
     };
   }
-  return HyperRenderNative.startWifiPushServer({ port: 8765 });
+  return HyperRenderNative.startWifiPushServer({ port, loopbackOnly });
 }
 
 export async function stopWifiPushServer(): Promise<void> {
@@ -182,12 +192,12 @@ export async function subscribeRenderTelemetry(
 }
 
 export async function subscribeWifiProjectReceived(
-  cb: (payload: Parameters<HyperRenderPluginInterface['addListener']>[1] extends (p: infer P) => void ? P : never) => void
+  cb: (payload: WifiPushedProjectPayload) => void
 ): Promise<() => void> {
   if (!isAndroidNative()) return () => {};
   const handle = await HyperRenderNative.addListener(
     'wifiProjectReceived',
-    cb as (payload: unknown) => void
+    cb
   );
   return () => {
     void handle.remove();
@@ -202,14 +212,6 @@ export async function pickNativeMedia(kind: string) {
 export async function shareNativeVideo(uri: string, title: string): Promise<void> {
   if (!isAndroidNative()) return;
   await HyperRenderNative.shareVideoUri({ uri, title });
-}
-
-export async function saveNativeImagePng(
-  base64Data: string,
-  fileName: string
-): Promise<{ saved: boolean; contentUri: string; displayPath: string; byteSize: number } | null> {
-  if (!isAndroidNative()) return null;
-  return HyperRenderNative.saveImagePng({ base64Data, fileName });
 }
 
 export async function captureNativeFramePng(

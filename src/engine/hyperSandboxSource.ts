@@ -11,6 +11,11 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
   var isNativeRender = Boolean(window.__HYPERDROID_NATIVE_RENDER__);
   var isAudioCapture = Boolean(window.__HYPERDROID_AUDIO_CAPTURE__);
   var initialDur = Number(window.__HYPERDROID_DURATION_SEC__);
+  var nativeBridge = window.HyperDroidNative || null;
+  if (window.HyperDroidNative !== undefined) {
+    try { delete window.HyperDroidNative; } catch (_) {}
+    try { Object.defineProperty(window, 'HyperDroidNative', { value: undefined, configurable: false, writable: false }); } catch (_) {}
+  }
 
   var nativeRAF = window.requestAnimationFrame.bind(window);
   var nativeCAF = window.cancelAnimationFrame.bind(window);
@@ -23,15 +28,14 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     ? window.performance.now.bind(window.performance)
     : function () { return nativeDateNow(); };
 
-  var NativeAudioContext = window.AudioContext || window.webkitAudioContext || null;
   var NativeOfflineAudioContext = window.OfflineAudioContext || window.webkitOfflineAudioContext || null;
 
   var state = {
     initialized: true,
-    deterministic: isNativeRender,
+    deterministic: true,
     seed: 0x1337BEEF,
     virtualTimeMs: 0,
-    lastRafTimeMs: 0,
+    lastRafTimeMs: -1,
     fps: 30,
     totalDurationSec: (isFinite(initialDur) && initialDur >= 0.5) ? initialDur : 10,
     rafIdSeq: 1,
@@ -43,6 +47,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     glContexts: [],
     userSeekFns: [],
     userTimelines: [],
+    animeInstances: [],
     detectedDurationSec: 0,
     lastError: null,
     selectedElementId: null,
@@ -104,8 +109,8 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     var col = (err && err.colno) ? Number(err.colno) : 0;
     state.lastError = { message: msg, line: line, column: col, source: sourceTag || 'runtime' };
     try {
-      if (window.HyperDroidNative && typeof window.HyperDroidNative.onSandboxError === 'function') {
-        window.HyperDroidNative.onSandboxError(msg, line, col, state.lastError.source);
+      if (nativeBridge && typeof nativeBridge.onSandboxError === 'function') {
+        nativeBridge.onSandboxError(msg, line, col, state.lastError.source);
       }
     } catch (nativeErr) {
       logSandboxWarn('nativeErrorBridge', nativeErr);
@@ -296,15 +301,13 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
   function createVirtualAudioParam(ctxObj, defaultValue, minValue, maxValue) {
     var baseline = Number(defaultValue) || 0;
     var events = [];
-
-    function pushEv(ev) {
-      ev.seq = events.length;
-      events.push(ev);
-    }
-
-    return {
+    var paramObj = {
+      _isAudioParam: true,
+      _ownerId: null,
+      _paramName: null,
       _defaultValue: baseline,
       _events: events,
+      _sortedCache: null,
       defaultValue: baseline,
       minValue: minValue !== undefined ? minValue : -3.4028235e38,
       maxValue: maxValue !== undefined ? maxValue : 3.4028235e38,
@@ -314,7 +317,6 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
       set value(v) {
         var num = Number(v);
         if (!isFinite(num)) return;
-        baseline = num;
         var now = getCtxTimeSec(ctxObj);
         pushEv({ type: 'setValueAtTime', value: num, time: now });
       },
@@ -355,6 +357,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
         for (var i = events.length - 1; i >= 0; i--) {
           if (events[i].time >= ct) events.splice(i, 1);
         }
+        paramObj._sortedCache = null;
         return this;
       },
       cancelAndHoldAtTime: function (cancelTime) {
@@ -365,17 +368,28 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
         return this;
       }
     };
+
+    function pushEv(ev) {
+      ev.seq = events.length;
+      events.push(ev);
+      paramObj._sortedCache = null;
+    }
+
+    return paramObj;
   }
 
-  function sortParamEvents(events) {
-    return events.slice().sort(function (a, b) {
+  function sortParamEvents(events, paramObj) {
+    if (paramObj && paramObj._sortedCache) return paramObj._sortedCache;
+    var sorted = events.slice().sort(function (a, b) {
       if (a.time !== b.time) return a.time - b.time;
       return (a.seq || 0) - (b.seq || 0);
     });
+    if (paramObj) paramObj._sortedCache = sorted;
+    return sorted;
   }
 
   function evaluateParamAt(param, tSec) {
-    var evs = sortParamEvents(param._events || []);
+    var evs = sortParamEvents(param._events || [], param);
     var val = param._defaultValue;
     var lastTime = 0;
 
@@ -475,9 +489,24 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
       numberOfOutputs: 1,
       connect: function (dest, outIdx, inIdx) {
         if (!dest) return dest;
+        if (dest._isAudioParam && typeof dest._ownerId === 'string' && typeof dest._paramName === 'string') {
+          var pExists = ctxSelf._connections.some(function (c) {
+            return c.from === node._id && c.to === dest._ownerId && c.toParam === dest._paramName;
+          });
+          if (!pExists) {
+            ctxSelf._connections.push({
+              from: node._id,
+              to: dest._ownerId,
+              toParam: dest._paramName,
+              outputIndex: Number(outIdx) || 0,
+              inputIndex: 0
+            });
+          }
+          return dest;
+        }
         if (typeof dest._id === 'string') {
           var exists = ctxSelf._connections.some(function (c) {
-            return c.from === node._id && c.to === dest._id;
+            return c.from === node._id && c.to === dest._id && !c.toParam;
           });
           if (!exists) {
             ctxSelf._connections.push({
@@ -492,6 +521,12 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
       },
       disconnect: function () {}
     }, props || {});
+    for (var propKey in node) {
+      if (Object.prototype.hasOwnProperty.call(node, propKey) && node[propKey] && node[propKey]._isAudioParam) {
+        node[propKey]._ownerId = node._id;
+        node[propKey]._paramName = propKey;
+      }
+    }
     ctxSelf._nodes.push(node);
     return node;
   };
@@ -717,11 +752,33 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     }
     nativeParam.setValueAtTime(baseVal, 0);
 
-    var evs = sortParamEvents(virtParam._events || []);
+    var evs = sortParamEvents(virtParam._events || [], virtParam);
     for (var i = 0; i < evs.length; i++) {
       var ev = evs[i];
       var relT = ev.time - winStartSec;
-      if (relT < 0) continue;
+      if (relT < 0) {
+        var hasLaterBeforeWin = (i + 1 < evs.length) && evs[i + 1].time <= winStartSec;
+        if (ev.type === 'setTargetAtTime' && !hasLaterBeforeWin) {
+          try {
+            nativeParam.setTargetAtTime(ev.value, 0, ev.timeConstant);
+          } catch (anchorTargetErr) {
+            logSandboxWarn('applyNativeParam:anchorTarget', anchorTargetErr);
+          }
+        } else if (ev.type === 'setValueCurveAtTime' && ev.time + ev.duration > winStartSec) {
+          try {
+            var remaining = (ev.time + ev.duration) - winStartSec;
+            var fracDone = Math.max(0, Math.min(1, (winStartSec - ev.time) / Math.max(0.0001, ev.duration)));
+            var startIdx = Math.min(ev.values.length - 1, Math.floor(fracDone * (ev.values.length - 1)));
+            var sliced = ev.values.slice(startIdx);
+            if (sliced.length >= 2 && remaining > 0.0001) {
+              nativeParam.setValueCurveAtTime(new Float32Array(sliced), 0, remaining);
+            }
+          } catch (anchorCurveErr) {
+            logSandboxWarn('applyNativeParam:anchorCurve', anchorCurveErr);
+          }
+        }
+        continue;
+      }
       if (relT > chunkDurSec + 0.05 && ev.type !== 'linearRampToValueAtTime' && ev.type !== 'exponentialRampToValueAtTime') {
         continue;
       }
@@ -791,7 +848,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
         var endF = (src._stopTime < Infinity)
           ? Math.min(chunkFrames, Math.ceil((src._stopTime - winStartSec) * sampleRate))
           : chunkFrames;
-        var phase = 0;
+        var phase = src._phase || 0;
 
         for (var f = startF; f < endF; f++) {
           var tSec = winStartSec + (f / sampleRate);
@@ -836,6 +893,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
             outR[f] += sample * g * Math.sin(panAngle);
           }
         }
+        src._phase = phase;
       }
     }
     return [outL, outR];
@@ -848,23 +906,24 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
 
     for (var c = 0; c < state.audioContexts.length; c++) {
       var ctxObj = state.audioContexts[c];
-      var nodeMap = {};
-      for (var n = 0; n < ctxObj._nodes.length; n++) {
-        nodeMap[ctxObj._nodes[n]._id] = ctxObj._nodes[n];
-      }
       var hasActiveSrc = false;
       for (var s = 0; s < ctxObj._nodes.length; s++) {
         var nd = ctxObj._nodes[s];
+        var effStop = nd._stopTime;
+        if (nd._kind === 'bufferSource' && !nd.loop && effStop === Infinity && nd.buffer && nd._startTime !== null) {
+          var estRate = Math.max(0.01, evaluateParamAt(nd.playbackRate, nd._startTime));
+          effStop = nd._startTime + Math.max(0, (nd.buffer.duration - (nd._offset || 0)) / estRate);
+        }
         if ((nd._kind === 'oscillator' || nd._kind === 'bufferSource' || nd._kind === 'constantSource') &&
             nd._startTime !== null &&
-            nd._stopTime > winStartSec &&
+            effStop > winStartSec &&
             nd._startTime < winEndSec) {
           hasActiveSrc = true;
           break;
         }
       }
       if (hasActiveSrc) {
-        activeSpecs.push({ ctx: ctxObj, nodeMap: nodeMap });
+        activeSpecs.push({ ctx: ctxObj });
       }
     }
 
@@ -961,10 +1020,25 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
           if (bs.detune) applyParamScheduleToNative(bs.detune, vn.detune, winStartSec, chunkDurSec);
           var bStart = Math.max(0, vn._startTime - winStartSec);
           var elapsedBeforeWin = Math.max(0, winStartSec - vn._startTime);
-          var bOffset = (vn._offset || 0) + elapsedBeforeWin;
-          bs.start(bStart, bOffset);
-          if (vn._stopTime < Infinity) {
-            bs.stop(Math.max(bStart + 0.0001, Math.min(chunkDurSec + 0.02, vn._stopTime - winStartSec)));
+          var baseRate = Math.max(0.01, evaluateParamAt(vn.playbackRate, winStartSec));
+          var bOffset = (vn._offset || 0) + elapsedBeforeWin * baseRate;
+          if (vn.loop) {
+            var ls = Number(vn.loopStart) || 0;
+            var le = (Number(vn.loopEnd) > ls) ? Number(vn.loopEnd) : vn.buffer.duration;
+            var loopSpan = Math.max(0.0001, le - ls);
+            if (bOffset >= le) {
+              bOffset = ls + ((bOffset - ls) % loopSpan);
+            }
+          }
+          if (vn.loop || bOffset < vn.buffer.duration) {
+            bs.start(bStart, bOffset);
+            var effStopTime = vn._stopTime;
+            if (!vn.loop && effStopTime === Infinity) {
+              effStopTime = winStartSec + bStart + Math.max(0.0001, (vn.buffer.duration - bOffset) / baseRate);
+            }
+            if (effStopTime < Infinity) {
+              bs.stop(Math.max(bStart + 0.0001, Math.min(chunkDurSec + 0.02, effStopTime - winStartSec)));
+            }
           }
           nativeNodes[vn._id] = bs;
         }
@@ -976,7 +1050,11 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
         var toN = nativeNodes[edge.to];
         if (fromN && toN) {
           try {
-            fromN.connect(toN);
+            if (edge.toParam && toN[edge.toParam]) {
+              fromN.connect(toN[edge.toParam], edge.outputIndex || 0);
+            } else {
+              fromN.connect(toN, edge.outputIndex || 0, edge.inputIndex || 0);
+            }
           } catch (connErr) {
             logSandboxWarn('connectNative', connErr);
           }
@@ -1026,8 +1104,8 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
 
     if (eventCount === 0) {
       try {
-        if (window.HyperDroidNative && typeof window.HyperDroidNative.onWebAudioCaptureComplete === 'function') {
-          window.HyperDroidNative.onWebAudioCaptureComplete(true, 0, 0, 0, 0, '');
+        if (nativeBridge && typeof nativeBridge.onWebAudioCaptureComplete === 'function') {
+          nativeBridge.onWebAudioCaptureComplete(true, 0, 0, 0, 0, '');
         }
       } catch (cbErr) {
         logSandboxWarn('audioCompleteEmpty', cbErr);
@@ -1049,8 +1127,8 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     function processNextChunk() {
       if (frameCursor >= totalFrames) {
         try {
-          if (window.HyperDroidNative && typeof window.HyperDroidNative.onWebAudioCaptureComplete === 'function') {
-            window.HyperDroidNative.onWebAudioCaptureComplete(true, totalFrames, eventCount, overallPeak, post1sPeak, '');
+          if (nativeBridge && typeof nativeBridge.onWebAudioCaptureComplete === 'function') {
+            nativeBridge.onWebAudioCaptureComplete(true, totalFrames, eventCount, overallPeak, post1sPeak, '');
           }
         } catch (doneErr) {
           logSandboxWarn('audioComplete', doneErr);
@@ -1089,11 +1167,11 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
           dv.setInt16(i * 4 + 2, ri, true);
         }
 
-        if (window.HyperDroidNative && typeof window.HyperDroidNative.onWebAudioPcmChunk === 'function') {
+        if (nativeBridge && typeof nativeBridge.onWebAudioPcmChunk === 'function') {
           var SLICE_BYTES = 196608; // 192 KB aligned on 3*4 bytes for fast Base64 streaming
           for (var off = 0; off < pcmBytes.length; off += SLICE_BYTES) {
             var slice = pcmBytes.subarray(off, Math.min(pcmBytes.length, off + SLICE_BYTES));
-            window.HyperDroidNative.onWebAudioPcmChunk(uint8ToBase64(slice));
+            nativeBridge.onWebAudioPcmChunk(uint8ToBase64(slice));
           }
         }
 
@@ -1105,8 +1183,8 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     return processNextChunk().catch(function (err) {
       var errText = err && err.message ? String(err.message) : String(err || 'WebAudio export failure');
       try {
-        if (window.HyperDroidNative && typeof window.HyperDroidNative.onWebAudioCaptureComplete === 'function') {
-          window.HyperDroidNative.onWebAudioCaptureComplete(false, frameCursor, eventCount, overallPeak, post1sPeak, errText);
+        if (nativeBridge && typeof nativeBridge.onWebAudioCaptureComplete === 'function') {
+          nativeBridge.onWebAudioCaptureComplete(false, frameCursor, eventCount, overallPeak, post1sPeak, errText);
         }
       } catch (cbErr) {
         logSandboxWarn('audioErrorBridge', cbErr);
@@ -1224,7 +1302,8 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
         var durAttr = el.getAttribute('data-duration');
         var dur = durAttr !== null ? Number(durAttr) : Infinity;
         if (!isFinite(dur) || dur <= 0) dur = Infinity;
-        var active = tSec >= start - 1e-4 && tSec < start + dur - 1e-4;
+        var atTimelineEnd = isFinite(dur) && Math.abs(tSec - state.totalDurationSec) < 1e-4 && Math.abs((start + dur) - state.totalDurationSec) < 1e-4;
+        var active = tSec >= start - 1e-4 && (tSec < start + dur - 1e-4 || atTimelineEnd);
         if (!el.hasAttribute('data-orig-vis')) {
           el.setAttribute('data-orig-vis', el.style.visibility || '');
         }
@@ -1258,17 +1337,13 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     }
     if (typeof window.renderFrameAt === 'function') {
       try { window.renderFrameAt(tSec); } catch (e) { reportError(e, 'window.renderFrameAt'); }
-    }
-    if (typeof window.setCurrentTime === 'function') {
+    } else if (typeof window.setCurrentTime === 'function') {
       try { window.setCurrentTime(tSec); } catch (e) { reportError(e, 'window.setCurrentTime'); }
-    }
-    if (typeof window.setProgress === 'function') {
+    } else if (typeof window.setProgress === 'function') {
       try { window.setProgress(progress01); } catch (e) { reportError(e, 'window.setProgress'); }
-    }
-    if (typeof window.seekTo === 'function' && window.seekTo !== seekTo) {
+    } else if (typeof window.seekTo === 'function' && window.seekTo !== seekTo) {
       try { window.seekTo(tSec); } catch (e) { reportError(e, 'window.seekTo'); }
-    }
-    if (typeof window.__seek === 'function') {
+    } else if (typeof window.__seek === 'function') {
       try { window.__seek(tSec); } catch (e) { reportError(e, 'window.__seek'); }
     }
 
@@ -1314,11 +1389,18 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
 
     try {
       if (window.anime && Array.isArray(window.anime.running)) {
-        for (var m = 0; m < window.anime.running.length; m++) {
-          var inst = window.anime.running[m];
-          if (inst && typeof inst.pause === 'function') inst.pause();
-          if (inst && typeof inst.seek === 'function') inst.seek(tSec * 1000);
+        var pendingAnime = window.anime.running.slice();
+        for (var m = 0; m < pendingAnime.length; m++) {
+          var pInst = pendingAnime[m];
+          if (pInst && state.animeInstances.indexOf(pInst) === -1) {
+            state.animeInstances.push(pInst);
+          }
+          if (pInst && typeof pInst.pause === 'function') pInst.pause();
         }
+      }
+      for (var ai = 0; ai < state.animeInstances.length; ai++) {
+        var inst = state.animeInstances[ai];
+        if (inst && typeof inst.seek === 'function') inst.seek(tSec * 1000);
       }
     } catch (animeErr) {
       logSandboxWarn('animeJs', animeErr);
@@ -1338,13 +1420,18 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     invokeUserSeekHooks(tSec);
 
     var deltaMs = targetMs - prevMs;
-    if (deltaMs > 0 && deltaMs <= 120) {
+    if (isPrimaryFrame === false || state.lastRafTimeMs < 0) {
+      state.virtualTimeMs = targetMs;
+      flushVirtualRAFs(targetMs);
+      state.lastRafTimeMs = targetMs;
+    } else if (deltaMs > 0 && deltaMs <= 120) {
       var stepMs = 1000 / Math.max(1, state.fps);
-      var cursor = prevMs + stepMs;
+      var cursor = state.lastRafTimeMs + stepMs;
       var guard = 0;
       while (cursor <= targetMs + 0.001 && guard < 8) {
         state.virtualTimeMs = Math.min(cursor, targetMs);
         flushVirtualRAFs(state.virtualTimeMs);
+        state.lastRafTimeMs = state.virtualTimeMs;
         cursor += stepMs;
         guard++;
       }
@@ -1352,14 +1439,21 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     } else {
       state.virtualTimeMs = targetMs;
       flushVirtualRAFs(targetMs);
+      state.lastRafTimeMs = targetMs;
     }
     flushVirtualTimersChronological(targetMs);
-    state.lastRafTimeMs = targetMs;
     state.audioRecordingMuted = false;
 
     if (state.selectedElementId) {
       sendSelectionInfo(state.selectedElementId);
     }
+  }
+
+  function escapeSelectorVal(raw) {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(String(raw));
+    }
+    return String(raw).replace(/["\\\]\[]/g, '\\$&');
   }
 
   function applyVarsPatch(vars) {
@@ -1369,11 +1463,12 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
       if (!Object.prototype.hasOwnProperty.call(vars, key)) continue;
       var val = vars[key];
       document.documentElement.style.setProperty('--' + key, String(val));
-      var textEls = document.querySelectorAll('[data-var-text="' + key + '"]');
+      var safeKey = escapeSelectorVal(key);
+      var textEls = document.querySelectorAll('[data-var-text="' + safeKey + '"]');
       for (var i = 0; i < textEls.length; i++) {
         textEls[i].textContent = String(val);
       }
-      var srcEls = document.querySelectorAll('[data-var-src="' + key + '"]');
+      var srcEls = document.querySelectorAll('[data-var-src="' + safeKey + '"]');
       for (var j = 0; j < srcEls.length; j++) {
         srcEls[j].setAttribute('src', String(val));
       }
@@ -1455,6 +1550,7 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
         id: el.id,
         tagName: el.tagName.toLowerCase(),
         textContent: hasElementChildren ? '' : (el.textContent || ''),
+        isTextEditable: !hasElementChildren,
         color: rgbToHex(cs.color),
         backgroundColor: rgbToHex(cs.backgroundColor),
         fontSize: cs.fontSize,
@@ -1504,7 +1600,11 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     if (patch.backgroundColor !== undefined) el.style.backgroundColor = patch.backgroundColor;
     if (patch.opacity !== undefined) el.style.opacity = String(patch.opacity);
     if (patch.tx !== undefined || patch.ty !== undefined) {
-      el.style.translate = Math.round(patch.tx || 0) + 'px ' + Math.round(patch.ty || 0) + 'px';
+      var cs = window.getComputedStyle(el);
+      var existingTr = parseTranslatePair(el.style.translate || cs.translate);
+      var nextTx = patch.tx !== undefined ? Math.round(patch.tx) : existingTr[0];
+      var nextTy = patch.ty !== undefined ? Math.round(patch.ty) : existingTr[1];
+      el.style.translate = nextTx + 'px ' + nextTy + 'px';
     }
     if (patch.scale !== undefined) el.style.scale = String(patch.scale);
     if (patch.rotateDeg !== undefined) el.style.rotate = Math.round(patch.rotateDeg) + 'deg';
@@ -1571,8 +1671,8 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
         waitCompositorCommit(frameIdx, function () {
           var errMsg = state.lastError ? state.lastError.message : '';
           try {
-            if (window.HyperDroidNative && typeof window.HyperDroidNative.onFrameReady === 'function') {
-              window.HyperDroidNative.onFrameReady(Number(frameId), errMsg);
+            if (nativeBridge && typeof nativeBridge.onFrameReady === 'function') {
+              nativeBridge.onFrameReady(Number(frameId), errMsg);
             }
           } catch (nativeErr) {
             logSandboxWarn('onFrameReady', nativeErr);
@@ -1590,12 +1690,21 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
             logSandboxWarn('parentFrameReady', postErr);
           }
         });
+      }).catch(function (prepErr) {
+        reportError(prepErr, 'renderFrame:prep');
+        try {
+          if (nativeBridge && typeof nativeBridge.onFrameReady === 'function') {
+            nativeBridge.onFrameReady(Number(frameId), String(prepErr));
+          }
+        } catch (nativeErr) {
+          logSandboxWarn('onFrameReadyPrepError', nativeErr);
+        }
       });
     } catch (err) {
       reportError(err, 'renderFrame');
       try {
-        if (window.HyperDroidNative && typeof window.HyperDroidNative.onFrameReady === 'function') {
-          window.HyperDroidNative.onFrameReady(Number(frameId), String(err));
+        if (nativeBridge && typeof nativeBridge.onFrameReady === 'function') {
+          nativeBridge.onFrameReady(Number(frameId), String(err));
         }
       } catch (nativeErr) {
         logSandboxWarn('onFrameReadyError', nativeErr);
@@ -1652,7 +1761,107 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     }
   };
 
+  function captureCurrentFrameInsideSandbox(outW, outH) {
+    var viewW = Math.max(1, window.innerWidth || document.documentElement.clientWidth || outW);
+    var viewH = Math.max(1, window.innerHeight || document.documentElement.clientHeight || outH);
+    var docBg = 'transparent';
+    try {
+      var bodyBg = document.body ? window.getComputedStyle(document.body).backgroundColor : '';
+      var htmlBg = window.getComputedStyle(document.documentElement).backgroundColor;
+      if (bodyBg && bodyBg !== 'transparent' && bodyBg !== 'rgba(0, 0, 0, 0)') docBg = bodyBg;
+      else if (htmlBg && htmlBg !== 'transparent' && htmlBg !== 'rgba(0, 0, 0, 0)') docBg = htmlBg;
+    } catch (bgErr) {
+      logSandboxWarn('captureBg', bgErr);
+    }
+
+    function drawCanvasesTo(ctx) {
+      var canvases = document.querySelectorAll('canvas');
+      var drawn = 0;
+      for (var i = 0; i < canvases.length; i++) {
+        var c = canvases[i];
+        if (!c || c.width <= 0 || c.height <= 0) continue;
+        var r = c.getBoundingClientRect();
+        var sx = (r.left / viewW) * outW;
+        var sy = (r.top / viewH) * outH;
+        var sw = ((r.width || viewW) / viewW) * outW;
+        var sh = ((r.height || viewH) / viewH) * outH;
+        if (sw <= 0 || sh <= 0) continue;
+        ctx.drawImage(c, sx, sy, sw, sh);
+        drawn++;
+      }
+      return drawn;
+    }
+
+    var target = document.createElement('canvas');
+    target.width = outW;
+    target.height = outH;
+    var ctx = target.getContext('2d');
+    if (!ctx) return Promise.reject(new Error('Canvas 2D context unavailable'));
+    if (docBg !== 'transparent') {
+      ctx.fillStyle = docBg;
+      ctx.fillRect(0, 0, outW, outH);
+    }
+
+    return new Promise(function (resolve, reject) {
+      try {
+        var clonedRoot = document.documentElement.cloneNode(true);
+        clonedRoot.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+        var tempDoc = document.implementation.createHTMLDocument('');
+        tempDoc.replaceChild(tempDoc.importNode(clonedRoot, true), tempDoc.documentElement);
+        var origCanvases = document.querySelectorAll('canvas');
+        var clonedCanvases = tempDoc.querySelectorAll('canvas');
+        for (var i = 0; i < origCanvases.length && i < clonedCanvases.length; i++) {
+          try {
+            var cData = origCanvases[i].toDataURL('image/png');
+            var imgEl = tempDoc.createElement('img');
+            imgEl.src = cData;
+            imgEl.setAttribute('style', clonedCanvases[i].getAttribute('style') || '');
+            imgEl.style.width = (origCanvases[i].clientWidth || origCanvases[i].width) + 'px';
+            imgEl.style.height = (origCanvases[i].clientHeight || origCanvases[i].height) + 'px';
+            clonedCanvases[i].parentNode.replaceChild(imgEl, clonedCanvases[i]);
+          } catch (cErr) {
+            logSandboxWarn('cloneCanvas', cErr);
+          }
+        }
+        var scripts = tempDoc.querySelectorAll('script');
+        for (var s = 0; s < scripts.length; s++) scripts[s].parentNode.removeChild(scripts[s]);
+        var serialized = new XMLSerializer().serializeToString(tempDoc.documentElement);
+        var svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="' + outW + '" height="' + outH + '" viewBox="0 0 ' + viewW + ' ' + viewH + '"><foreignObject width="100%" height="100%">' + serialized + '</foreignObject></svg>';
+        var svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+        var svgUrl = URL.createObjectURL(svgBlob);
+        var img = new Image();
+        img.onload = function () {
+          try {
+            ctx.drawImage(img, 0, 0, outW, outH);
+            URL.revokeObjectURL(svgUrl);
+            resolve(target.toDataURL('image/png'));
+          } catch (taintErr) {
+            URL.revokeObjectURL(svgUrl);
+            var drawn = drawCanvasesTo(ctx);
+            if (drawn > 0) resolve(target.toDataURL('image/png'));
+            else reject(taintErr);
+          }
+        };
+        img.onerror = function () {
+          URL.revokeObjectURL(svgUrl);
+          var drawn = drawCanvasesTo(ctx);
+          if (drawn > 0) resolve(target.toDataURL('image/png'));
+          else reject(new Error('SVG snapshot rasterization failed'));
+        };
+        img.src = svgUrl;
+      } catch (err) {
+        var drawn = drawCanvasesTo(ctx);
+        if (drawn > 0) {
+          try { resolve(target.toDataURL('image/png')); } catch (e) { reject(e); }
+        } else {
+          reject(err);
+        }
+      }
+    });
+  }
+
   window.addEventListener('message', function (ev) {
+    if (window.parent && window.parent !== window && ev.source && ev.source !== window.parent) return;
     var data = ev.data;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'HYPER_SEEK') {
@@ -1698,6 +1907,28 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
           detectedDurationSec: detectDuration()
         }, '*');
       }
+    } else if (data.type === 'HYPER_CAPTURE_FRAME') {
+      var reqId = data.requestId;
+      var outW = Math.max(1, Number(data.width) || 1080);
+      var outH = Math.max(1, Number(data.height) || 1920);
+      flushWebGL(true);
+      captureCurrentFrameInsideSandbox(outW, outH).then(function (dataUrl) {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({
+            type: 'HYPER_CAPTURE_RESULT',
+            requestId: reqId,
+            dataUrl: dataUrl
+          }, '*');
+        }
+      }).catch(function (capErr) {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({
+            type: 'HYPER_CAPTURE_RESULT',
+            requestId: reqId,
+            error: capErr && capErr.message ? capErr.message : String(capErr)
+          }, '*');
+        }
+      });
     }
   });
 
@@ -1726,8 +1957,8 @@ export const HYPER_SANDBOX_SCRIPT = String.raw`(function () {
     nativeSetTimeout(function () {
       var dur = detectDuration();
       try {
-        if (window.HyperDroidNative && typeof window.HyperDroidNative.onDurationDetected === 'function') {
-          window.HyperDroidNative.onDurationDetected(dur);
+        if (nativeBridge && typeof nativeBridge.onDurationDetected === 'function') {
+          nativeBridge.onDurationDetected(dur);
         }
       } catch (nativeErr) {
         logSandboxWarn('onDurationDetected', nativeErr);

@@ -1,26 +1,41 @@
 const MAX_WAVEFORM_CACHE = 32;
 const waveformCache = new Map<string, number[]>();
+const inFlightRequests = new Map<string, Promise<number[]>>();
+let sharedDecodeCtx: AudioContext | null = null;
+
+function getSharedDecodeContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return null;
+  if (!sharedDecodeCtx || sharedDecodeCtx.state === 'closed') {
+    sharedDecodeCtx = new Ctor();
+  }
+  return sharedDecodeCtx;
+}
 
 /**
  * Decodes real audio file bytes via Web Audio API and computes normalized RMS/peak buckets
  * for timeline waveform rendering. Returns [] cleanly if unavailable or decoding fails.
  */
 export async function computeAudioWaveformPeaks(uri: string, bucketCount = 96): Promise<number[]> {
+  if (!uri || uri.startsWith('content://') || uri.startsWith('file://')) {
+    return [];
+  }
   const cacheKey = `${uri}::${bucketCount}`;
   const cached = waveformCache.get(cacheKey);
   if (cached) return cached;
 
-  if (typeof window === 'undefined' || (!window.AudioContext && !(window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)) {
-    return [];
-  }
+  const existing = inFlightRequests.get(cacheKey);
+  if (existing) return existing;
 
-  try {
-    const resp = await fetch(uri);
-    if (!resp.ok) return [];
-    const buf = await resp.arrayBuffer();
-    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctor();
+  const ctx = getSharedDecodeContext();
+  if (!ctx) return [];
+
+  const job = (async () => {
     try {
+      const resp = await fetch(uri);
+      if (!resp.ok) return [];
+      const buf = await resp.arrayBuffer();
       const decoded = await ctx.decodeAudioData(buf);
       const ch0 = decoded.getChannelData(0);
       const totalSamples = ch0.length;
@@ -50,13 +65,14 @@ export async function computeAudioWaveformPeaks(uri: string, bucketCount = 96): 
       }
       waveformCache.set(cacheKey, normalized);
       return normalized;
+    } catch (err) {
+      console.warn('[HyperDroid Waveform] Decode failed:', err);
+      return [];
     } finally {
-      await ctx.close().catch((err) => {
-        console.warn('[HyperDroid Waveform] AudioContext close error:', err);
-      });
+      inFlightRequests.delete(cacheKey);
     }
-  } catch (err) {
-    console.warn('[HyperDroid Waveform] Decode failed:', err);
-    return [];
-  }
+  })();
+
+  inFlightRequests.set(cacheKey, job);
+  return job;
 }

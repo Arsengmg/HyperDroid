@@ -20,11 +20,11 @@ interface FenceBlock {
   content: string;
 }
 
-const FENCE_RE = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+const FENCE_RE = /```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g;
 
 export const OFFLINE_CDN_MAP: Array<{ pattern: RegExp; localPath: string; label: string }> = [
-  { pattern: /TextPlugin(?:\.min)?\.m?js/i, localPath: 'TextPlugin.min.js', label: 'GSAP TextPlugin' },
-  { pattern: /MotionPathPlugin(?:\.min)?\.m?js/i, localPath: 'MotionPathPlugin.min.js', label: 'GSAP MotionPathPlugin' },
+  { pattern: /TextPlugin(?:\.min)?\.m?js(?:[?#]|$)/i, localPath: 'TextPlugin.min.js', label: 'GSAP TextPlugin' },
+  { pattern: /MotionPathPlugin(?:\.min)?\.m?js(?:[?#]|$)/i, localPath: 'MotionPathPlugin.min.js', label: 'GSAP MotionPathPlugin' },
   {
     pattern:
       /(?:^|\/)gsap(?:\.(?:min|umd|esm))?\.m?js(?:[?#]|$)|^https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/npm|esm\.sh|cdn\.skypack\.dev)\/gsap(?:@[^/?#]+)?(?:\/(?:\+esm|(?:dist\/)?gsap(?:\.(?:min|umd|esm))?\.m?js)?)?(?:[?#]|$)/i,
@@ -37,9 +37,9 @@ export const OFFLINE_CDN_MAP: Array<{ pattern: RegExp; localPath: string; label:
     localPath: 'three.min.js',
     label: 'Three.js'
   },
-  { pattern: /anime(?:\.min)?\.m?js/i, localPath: 'anime.min.js', label: 'Anime.js' },
-  { pattern: /lottie(?:\.min)?\.m?js/i, localPath: 'lottie.min.js', label: 'Lottie-Web' },
-  { pattern: /hyper-shaders\.js/i, localPath: 'hyper-shaders.js', label: 'HyperShaders' },
+  { pattern: /anime(?:\.min)?\.m?js(?:[?#]|$)/i, localPath: 'anime.min.js', label: 'Anime.js' },
+  { pattern: /lottie(?:\.min)?\.m?js(?:[?#]|$)/i, localPath: 'lottie.min.js', label: 'Lottie-Web' },
+  { pattern: /hyper-shaders\.js(?:[?#]|$)/i, localPath: 'hyper-shaders.js', label: 'HyperShaders' },
   { pattern: /fonts\.googleapis\.com/i, localPath: 'offline-fonts.css', label: 'Offline Fonts' }
 ];
 
@@ -182,15 +182,16 @@ export function extractLocalAliases(code: string): string[] {
 }
 
 export function estimateDurationSec(code: string): number | null {
-  const dataDur = code.match(/data-duration\s*=\s*["'](\d+(?:\.\d+)?)["']/i);
-  if (dataDur) {
-    const dv = Number(dataDur[1]);
-    if (Number.isFinite(dv) && dv >= 0.5) return Math.round(dv * 10) / 10;
-  }
-  const explicit = code.match(/\b(?:TOTAL_DURATION|totalDuration|DURATION_SEC|durationSec|VIDEO_DURATION|duration)\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+  const explicit = code.match(/\b(?:TOTAL_DURATION|totalDuration|DURATION_SEC|durationSec|VIDEO_DURATION)\s*[:=]\s*(\d+(?:\.\d+)?)/i);
   if (explicit) {
     const val = Number(explicit[1]);
     if (Number.isFinite(val) && val >= 0.5) return Math.round(val * 10) / 10;
+  }
+  const compDur = code.match(/data-composition-id\s*=\s*["'][^"']*["'][^>]*\bdata-duration\s*=\s*["'](\d+(?:\.\d+)?)["']/i) ??
+    code.match(/\bdata-duration\s*=\s*["'](\d+(?:\.\d+)?)["'][^>]*data-composition-id/i);
+  if (compDur) {
+    const dv = Number(compDur[1]);
+    if (Number.isFinite(dv) && dv >= 0.5) return Math.round(dv * 10) / 10;
   }
   return null;
 }
@@ -365,7 +366,7 @@ export function rewriteCdnToOfflineVendor(html: string, vendorOriginPrefix: stri
     const entry = matchOfflineCdnEntry(fullUrl);
     return entry ? `${prefix}${entry.localPath}` : fullUrl;
   });
-  out = out.replace(/(['"])\/vendor\/([^'"]+)\1/g, `$1${prefix}$2$1`);
+  out = out.replace(/(['"])\/vendor\/([^'"]+)\1/g, (_m, q: string, rel: string) => `${q}${prefix}${rel}${q}`);
   return out;
 }
 
@@ -420,11 +421,12 @@ function buildSandboxCspMeta(vendorPrefix: string): string {
   } catch (err) {
     console.warn('[HyperDroid] Invalid vendorOriginPrefix URL for CSP:', err);
   }
+  const extraOrigin = cspOrigin !== "'self'" ? ` ${cspOrigin}` : '';
   const policy = [
     `default-src 'self' blob: data: ${cspOrigin}`,
     `script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: ${cspOrigin}`,
     `style-src 'self' 'unsafe-inline' blob: ${cspOrigin}`,
-    `img-src 'self' data: blob: https: http:`,
+    `img-src 'self' data: blob:${extraOrigin}`,
     `media-src 'self' data: blob: ${cspOrigin}`,
     `font-src 'self' data: blob: ${cspOrigin}`,
     `connect-src 'self' blob: data: ${cspOrigin}`,
@@ -433,6 +435,23 @@ function buildSandboxCspMeta(vendorPrefix: string): string {
     `form-action 'none'`
   ].join('; ');
   return `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(policy)}" />`;
+}
+
+function replaceTagOutsideComments(
+  html: string,
+  tagName: 'head' | 'html',
+  replacer: (attrs: string) => string
+): string | null {
+  const tokenRe = new RegExp(`<!--([\\s\\S]*?)-->|<(${tagName})(?=[\\s>])([^>]*)>`, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(html)) !== null) {
+    if (m[2]) {
+      const attrs = m[3] || '';
+      const inserted = replacer(attrs);
+      return html.slice(0, m.index) + inserted + html.slice(m.index + m[0].length);
+    }
+  }
+  return null;
 }
 
 export function buildExecutableHtml(
@@ -480,7 +499,11 @@ export function buildExecutableHtml(
     aliasMap[normalizedAlias.slice(2)] = targetUri;
     if (!options.forNativeRender && media.uri) {
       const escaped = escapeRegExp(normalizedAlias);
-      baseHtml = baseHtml.replace(new RegExp(escaped, 'g'), targetUri);
+      const quotedRe = new RegExp(`(['"\`])${escaped}\\1`, 'g');
+      const cssUrlRe = new RegExp(`(url\\(\\s*)${escaped}(\\s*\\))`, 'gi');
+      baseHtml = baseHtml
+        .replace(quotedRe, (_m, q: string) => `${q}${targetUri}${q}`)
+        .replace(cssUrlRe, (_m, open: string, close: string) => `${open}${targetUri}${close}`);
     }
   }
 
@@ -534,18 +557,20 @@ if (window.__HYPERDROID__) {
     ? '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />\n'
     : '';
 
-  if (/<head[^>]*>/i.test(baseHtml)) {
-    baseHtml = baseHtml.replace(
-      /<head([^>]*)>/i,
-      `<head$1>\n${cspMeta}\n${viewportMeta}${bootstrapScript}\n${autoVendorBlock}${offlineFontsLink}\n${transparentCss}`
-    );
-  } else if (/<html[^>]*>/i.test(baseHtml)) {
-    baseHtml = baseHtml.replace(
-      /<html([^>]*)>/i,
-      `<html$1>\n<head>\n${cspMeta}\n${viewportMeta}${bootstrapScript}\n${autoVendorBlock}${offlineFontsLink}\n${transparentCss}\n</head>`
-    );
+  const headInjection = `${cspMeta}\n${viewportMeta}${bootstrapScript}\n${autoVendorBlock}${offlineFontsLink}\n${transparentCss}`;
+  const withHead = replaceTagOutsideComments(baseHtml, 'head', (attrs) => `<head${attrs}>\n${headInjection}`);
+  if (withHead !== null) {
+    baseHtml = withHead;
   } else {
-    baseHtml = `<!doctype html><html><head>\n${cspMeta}\n${viewportMeta}${bootstrapScript}\n${autoVendorBlock}${offlineFontsLink}\n${transparentCss}\n</head><body>${baseHtml}</body></html>`;
+    const withHtml = replaceTagOutsideComments(
+      baseHtml,
+      'html',
+      (attrs) => `<html${attrs}>\n<head>\n${headInjection}\n</head>`
+    );
+    baseHtml =
+      withHtml !== null
+        ? withHtml
+        : `<!doctype html><html><head>\n${headInjection}\n</head><body>${baseHtml}</body></html>`;
   }
 
   return baseHtml;
@@ -566,7 +591,7 @@ ${html}
 </html>`;
 }
 
-function composeSplitToSingleHtml(htmlBody: string, css: string, js: string): string {
+export function composeSplitToSingleHtml(htmlBody: string, css: string, js: string): string {
   const cleanBody = /<body[\s>]/i.test(htmlBody)
     ? htmlBody
     : `<!doctype html>
@@ -580,13 +605,52 @@ ${htmlBody}
 </body>
 </html>`;
 
-  const withCss = css.trim()
-    ? cleanBody.replace(/<\/head>/i, `<style>\n${css}\n</style>\n</head>`)
-    : cleanBody;
+  const safeCss = css.replace(/<\/style/gi, '<\\/style');
+  const safeJs = js.replace(/<\/script/gi, '<\\/script');
 
-  return js.trim()
-    ? withCss.replace(/<\/body>/i, `<script>\n${js}\n</script>\n</body>`)
-    : withCss;
+  let withCss = cleanBody;
+  if (safeCss.trim()) {
+    const styleBlock = `<style>\n${safeCss}\n</style>`;
+    if (/<\/head>/i.test(cleanBody)) {
+      withCss = cleanBody.replace(/<\/head>/i, () => `${styleBlock}\n</head>`);
+    } else if (/<body[\s>]/i.test(cleanBody)) {
+      withCss = cleanBody.replace(/<body([\s>])/i, (_m, sep: string) => `<head>\n${styleBlock}\n</head>\n<body${sep}`);
+    } else {
+      withCss = `${styleBlock}\n${cleanBody}`;
+    }
+  }
+
+  if (!safeJs.trim()) return withCss;
+  const scriptBlock = `<script>\n${safeJs}\n</script>`;
+  if (/<\/body>/i.test(withCss)) {
+    return withCss.replace(/<\/body>/i, () => `${scriptBlock}\n</body>`);
+  }
+  return `${withCss}\n${scriptBlock}`;
+}
+
+export function splitSingleHtmlToTabs(singleHtml: string): {
+  indexHtml: string;
+  styleCss: string;
+  scriptJs: string;
+} {
+  const styles: string[] = [];
+  const scripts: string[] = [];
+  let stripped = singleHtml.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, body: string) => {
+    if (body.trim()) styles.push(body.trim());
+    return '';
+  });
+  stripped = stripped.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs: string, body: string) => {
+    if (/\bsrc\s*=/i.test(attrs)) return full;
+    if (body.trim()) scripts.push(body.trim());
+    return '';
+  });
+  const bodyMatch = stripped.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  const indexHtml = (bodyMatch ? bodyMatch[1] : stripped).trim() || '<div id="app" class="stage"></div>';
+  return {
+    indexHtml,
+    styleCss: styles.join('\n\n'),
+    scriptJs: scripts.join('\n\n')
+  };
 }
 
 function isValidJsonObject(input: string): boolean {

@@ -11,6 +11,7 @@ import {
   extractLocalAliases,
   isOfflineInterceptedUrl
 } from './aiCodeNormalizer';
+import { stripCommentsAndStringsForLoopScan } from './hyperframesLinter';
 
 export function align16(value: number): number {
   const safe = Math.max(16, Math.round(value));
@@ -32,8 +33,10 @@ export function getPresetDimensions(aspect: AspectRatioId, tier: '720p' | '1080p
 }
 
 export function estimateOutputBytes(config: RenderConfig): number {
-  const totalBitsPerSec = config.bitrateMbps * 1_000_000 + 256_000;
-  return Math.ceil((totalBitsPerSec / 8) * Math.max(1, config.durationSec) * 1.05);
+  const safeBitrate = Number.isFinite(config.bitrateMbps) && config.bitrateMbps > 0 ? config.bitrateMbps : 8;
+  const safeDur = Number.isFinite(config.durationSec) && config.durationSec > 0 ? config.durationSec : 1;
+  const totalBitsPerSec = safeBitrate * 1_000_000 + 256_000;
+  return Math.ceil((totalBitsPerSec / 8) * Math.max(1, safeDur) * 1.05);
 }
 
 export function runPreflightAudit(
@@ -64,14 +67,44 @@ export function runPreflightAudit(
       detail: `Duration is ${config.durationSec}s. Minimum duration is 0.5s.`,
       actionHint: 'Adjust project duration in settings.'
     });
-  } else if (!Number.isFinite(config.fps) || config.fps <= 0) {
+  } else if (!Number.isFinite(config.fps) || config.fps < 1 || config.fps > 60) {
     issues.push({
       id: 'fps-bounds',
       severity: 'block',
       code: 'FPS_RANGE',
       title: 'Invalid render FPS',
-      detail: `FPS is ${config.fps}. FPS must be greater than 0.`,
+      detail: `FPS is ${config.fps}. Supported native FPS range is 1–60.`,
       actionHint: 'Select a valid FPS (24/30/60).'
+    });
+  } else if (
+    !Number.isFinite(config.width) ||
+    !Number.isFinite(config.height) ||
+    config.width < 16 ||
+    config.height < 16 ||
+    config.width > 4096 ||
+    config.height > 4096
+  ) {
+    issues.push({
+      id: 'res-bounds',
+      severity: 'block',
+      code: 'RESOLUTION_RANGE',
+      title: 'Invalid render resolution',
+      detail: `Resolution ${config.width}x${config.height} is outside the 16..4096px encoder range.`,
+      actionHint: 'Adjust output width and height within 16..4096px.'
+    });
+  } else if (
+    caps.isNative &&
+    caps.maxWidth > 0 &&
+    caps.maxHeight > 0 &&
+    (config.width > caps.maxWidth || config.height > caps.maxHeight)
+  ) {
+    issues.push({
+      id: 'res-device-cap',
+      severity: 'warn',
+      code: 'DEVICE_RESOLUTION_CAP',
+      title: 'Exceeds probed device encoder limit',
+      detail: `${config.width}x${config.height} exceeds probed ${caps.maxWidth}x${caps.maxHeight}. Device fallback encoder may be required.`,
+      actionHint: 'Use 1080p/720p or swap to an aspect ratio within hardware limits.'
     });
   } else {
     issues.push({
@@ -103,13 +136,15 @@ export function runPreflightAudit(
   }
 
   // 3. Infinite loop / blocking UI guard
-  if (/\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)/.test(sourceCode)) {
+  const loopScanSource = stripCommentsAndStringsForLoopScan(sourceCode);
+  if (/\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)/.test(loopScanSource)) {
+    const hasExit = /\b(?:break|return|yield|await)\b/.test(loopScanSource);
     issues.push({
       id: 'inf-loop',
-      severity: 'block',
+      severity: hasExit ? 'warn' : 'block',
       code: 'INFINITE_LOOP',
       title: 'Unbounded loop detected',
-      detail: 'Code contains while(true) or for(;;) which will stall the 5000ms render watchdog.',
+      detail: 'Code contains while(true) or for(;;) which will stall the 5000ms render watchdog if it never exits.',
       actionHint: 'Replace infinite loops with requestAnimationFrame or GSAP timelines.'
     });
   }

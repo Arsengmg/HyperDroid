@@ -14,13 +14,22 @@ function readAttr(tagOpen: string, attrName: string): string | null {
   return (m[1] ?? m[2] ?? m[3] ?? '').trim();
 }
 
+function escapeHtmlAttr(val: string): string {
+  return val.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+
 function setOrUpdateAttr(tagOpen: string, attrName: string, value: string): string {
+  const safeVal = escapeHtmlAttr(value);
   const re = new RegExp(`(\\b${attrName}\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'i');
   if (re.test(tagOpen)) {
-    return tagOpen.replace(re, `$1"${value}"`);
+    return tagOpen.replace(re, (_m, prefix: string) => `${prefix}"${safeVal}"`);
   }
   const insertAt = tagOpen.endsWith('/>') ? tagOpen.length - 2 : tagOpen.length - 1;
-  return `${tagOpen.slice(0, insertAt)} ${attrName}="${value}"${tagOpen.slice(insertAt)}`;
+  return `${tagOpen.slice(0, insertAt)} ${attrName}="${safeVal}"${tagOpen.slice(insertAt)}`;
+}
+
+function suffixDuplicateNestedIds(fragment: string, suffix: string): string {
+  return fragment.replace(/\bid\s*=\s*(["'])([^"']+)\1/gi, (_m, q: string, idVal: string) => `id=${q}${idVal}-${suffix}${q}`);
 }
 
 export function getActiveSourceHtml(project: HyperProject): string {
@@ -163,12 +172,14 @@ export function splitClipInHtml(html: string, clipId: string, splitAtSec: number
   const firstOpen = setOrUpdateAttr(openTag, 'data-duration', firstDur.toFixed(2));
   const fullInnerAndClose = html.slice(range.openEnd, range.closeEnd);
 
-  const newId = `${clipId}-b-${Math.floor(splitAtSec * 100)}`;
+  const suffix = `b-${Math.floor(splitAtSec * 100)}`;
+  const newId = `${clipId}-${suffix}`;
   let secondOpen = setOrUpdateAttr(openTag, 'id', newId);
   secondOpen = setOrUpdateAttr(secondOpen, 'data-start', splitAtSec.toFixed(2));
   secondOpen = setOrUpdateAttr(secondOpen, 'data-duration', secondDur.toFixed(2));
+  const secondInnerAndClose = suffixDuplicateNestedIds(fullInnerAndClose, suffix);
 
-  return `${html.slice(0, range.openStart)}${firstOpen}${fullInnerAndClose}\n  ${secondOpen}${fullInnerAndClose}${html.slice(range.closeEnd)}`;
+  return `${html.slice(0, range.openStart)}${firstOpen}${fullInnerAndClose}\n  ${secondOpen}${secondInnerAndClose}${html.slice(range.closeEnd)}`;
 }
 
 export function duplicateClipInHtml(html: string, clipId: string): string {
@@ -178,10 +189,11 @@ export function duplicateClipInHtml(html: string, clipId: string): string {
   const start = Number(readAttr(openTag, 'data-start') ?? 0) || 0;
   const dur = Number(readAttr(openTag, 'data-duration') ?? 2) || 2;
   const newStart = start + dur;
-  const newId = `${clipId}-copy-${Date.now().toString(36).slice(-4)}`;
+  const suffix = `copy-${Date.now().toString(36).slice(-4)}`;
+  const newId = `${clipId}-${suffix}`;
   let dupOpen = setOrUpdateAttr(openTag, 'id', newId);
   dupOpen = setOrUpdateAttr(dupOpen, 'data-start', newStart.toFixed(2));
-  const rest = html.slice(range.openEnd, range.closeEnd);
+  const rest = suffixDuplicateNestedIds(html.slice(range.openEnd, range.closeEnd), suffix);
   return `${html.slice(0, range.closeEnd)}\n  ${dupOpen}${rest}${html.slice(range.closeEnd)}`;
 }
 
@@ -224,7 +236,12 @@ export function patchElementPropsInHtml(
   if (patch.backgroundColor !== undefined) styleMap.set('background-color', patch.backgroundColor);
   if (patch.opacity !== undefined) styleMap.set('opacity', String(patch.opacity));
   if (patch.tx !== undefined || patch.ty !== undefined) {
-    styleMap.set('translate', `${Math.round(patch.tx ?? 0)}px ${Math.round(patch.ty ?? 0)}px`);
+    const existingTr = (styleMap.get('translate') || '').trim().split(/\s+/);
+    const curTx = parseFloat(existingTr[0] || '0') || 0;
+    const curTy = parseFloat(existingTr[1] || '0') || 0;
+    const nextTx = patch.tx !== undefined ? Math.round(patch.tx) : curTx;
+    const nextTy = patch.ty !== undefined ? Math.round(patch.ty) : curTy;
+    styleMap.set('translate', `${nextTx}px ${nextTy}px`);
   }
   if (patch.scale !== undefined) styleMap.set('scale', String(patch.scale));
   if (patch.rotateDeg !== undefined) styleMap.set('rotate', `${Math.round(patch.rotateDeg)}deg`);
@@ -263,7 +280,7 @@ export function patchElementPropsInHtml(
 
 export function insertClipBlockIntoHtml(html: string, snippet: string): string {
   if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `  ${snippet}\n</body>`);
+    return html.replace(/<\/body>/i, () => `  ${snippet}\n</body>`);
   }
   return `${html}\n${snippet}`;
 }

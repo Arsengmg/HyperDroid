@@ -33,12 +33,15 @@ describe('useStudioStore Stitch audio & navigation actions', () => {
     store.toggleSnapToGrid();
     expect(useStudioStore.getState().snapToGrid).toBe(!prevSnap);
 
-    store.setActiveScreen('layers');
-    expect(useStudioStore.getState().activeScreen).toBe('layers');
-    expect(useStudioStore.getState().inspectorSheetOpen).toBe(true);
+    store.setActiveScreen('audio');
+    expect(useStudioStore.getState().activeScreen).toBe('audio');
+    expect(useStudioStore.getState().inspectorSheetOpen).toBe(false);
 
+    store.setActiveScreen('timeline');
+    store.setInspectorSheetOpen(true);
+    expect(useStudioStore.getState().inspectorSheetOpen).toBe(true);
     store.setInspectorSheetOpen(false);
-    expect(useStudioStore.getState().activeScreen).toBe('timeline');
+    expect(useStudioStore.getState().inspectorSheetOpen).toBe(false);
   });
 
   it('guards setCurrentTimeSec and stepFrame against zero or NaN fps/duration', () => {

@@ -28,8 +28,9 @@ export function registerPreviewAudioElement(el: HTMLAudioElement | null): void {
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return;
 
+  let ctx: AudioContext | null = null;
   try {
-    const ctx = new AudioCtx();
+    ctx = new AudioCtx();
     const source = ctx.createMediaElementSource(el);
     const splitter = ctx.createChannelSplitter(2);
     const analyserL = ctx.createAnalyser();
@@ -50,6 +51,9 @@ export function registerPreviewAudioElement(el: HTMLAudioElement | null): void {
       bufR: new Float32Array(new ArrayBuffer(analyserR.fftSize * 4))
     });
   } catch (err) {
+    if (ctx) {
+      void ctx.close().catch(() => {});
+    }
     console.warn('[HyperDroid Meter] Analyser init deferred:', err);
   }
 }
@@ -90,7 +94,7 @@ export function readStereoMeterDb(isPlaying: boolean, isMuted: boolean, masterGa
   rig.analyserR.getFloatTimeDomainData(rig.bufR);
   const boost = Math.max(-24, Math.min(6, masterGainDb));
   return {
-    leftDb: Math.max(-60, Math.min(3, rmsToDb(rig.bufL) + boost * 0.25)),
-    rightDb: Math.max(-60, Math.min(3, rmsToDb(rig.bufR) + boost * 0.25))
+    leftDb: Math.max(-60, Math.min(3, rmsToDb(rig.bufL) + boost)),
+    rightDb: Math.max(-60, Math.min(3, rmsToDb(rig.bufR) + boost))
   };
 }

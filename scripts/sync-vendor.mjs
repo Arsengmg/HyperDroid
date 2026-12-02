@@ -45,7 +45,7 @@ function extractExportedTemplateString(tsPath, exportName) {
   const match = tsContent.match(re);
   if (!match) return null;
   if (match[1] === 'String.raw') return match[2];
-  return match[2].replace(/\\`/g, '`').replace(/\\\$/g, '$');
+  return match[2].replace(/\\`/g, '`').replace(/\\\$/g, '$').replace(/\\\\/g, '\\');
 }
 
 // 1. GSAP 3 + TextPlugin + MotionPathPlugin
@@ -197,13 +197,19 @@ const sandboxCode = extractExportedTemplateString(
   path.join(rootDir, 'src', 'engine', 'hyperSandboxSource.ts'),
   'HYPER_SANDBOX_SCRIPT'
 );
-if (sandboxCode) writeTextToTargets('hyper-sandbox.js', sandboxCode);
+if (!sandboxCode) {
+  throw new Error('Failed to extract HYPER_SANDBOX_SCRIPT from src/engine/hyperSandboxSource.ts');
+}
+writeTextToTargets('hyper-sandbox.js', sandboxCode);
 
 const shadersCode = extractExportedTemplateString(
   path.join(rootDir, 'src', 'engine', 'shaderTransitions.ts'),
   'HYPER_SHADERS_SCRIPT'
 );
-if (shadersCode) writeTextToTargets('hyper-shaders.js', shadersCode);
+if (!shadersCode) {
+  throw new Error('Failed to extract HYPER_SHADERS_SCRIPT from src/engine/shaderTransitions.ts');
+}
+writeTextToTargets('hyper-shaders.js', shadersCode);
 
 // Verify critical offline bundles exist and are non-trivial (> 50 KB)
 for (const dir of targets) {

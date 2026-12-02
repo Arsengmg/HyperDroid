@@ -1,7 +1,9 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import JSZip from 'jszip';
-import { buildExecutableHtml, extractAiResponseCode } from '../aiCodeNormalizer';
+import { buildExecutableHtml, composeSplitToSingleHtml, extractAiResponseCode, rewriteCdnToOfflineVendor } from '../aiCodeNormalizer';
 import { HYPER_SANDBOX_SCRIPT } from '../hyperSandbox';
+import { HYPER_SHADERS_SCRIPT } from '../shaderTransitions';
+import { autoFixHyperframesContract } from '../hyperframesLinter';
 import { discoverGeminiModels, generateWithFallbackQueue } from '../../services/geminiClient';
 import { importProjectZip, isUnsafeZipPath } from '../zipImporter';
 import { runPreflightAudit } from '../preflightAudit';
@@ -174,5 +176,83 @@ describe('Security & Edge-Case Hardening', () => {
     expect(genUrl).not.toContain('key=');
     expect(genUrl).not.toContain('demo-header-secret-key');
     expect((genInit.headers as Record<string, string>)['x-goog-api-key']).toBe('demo-header-secret-key');
+  });
+
+  it('prevents <!-- <head> --> CSP bypass and excludes https:/http: from img-src (#2)', () => {
+    const project = {
+      ...STARTER_TEMPLATES[0],
+      codeMode: 'single-html' as const,
+      singleHtml: '<!-- <head> --><!doctype html><html><head><title>X</title></head><body><header>Hi</header></body></html>'
+    };
+    const html = buildExecutableHtml(project, HYPER_SANDBOX_SCRIPT, {
+      forNativeRender: false,
+      vendorOriginPrefix: 'https://localhost/vendor/'
+    });
+    expect(html.startsWith('<!-- <head> --><!doctype html><html><head>\n<meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(html).not.toContain('https: http:');
+    expect(html).toContain("img-src 'self' data: blob: https://localhost;");
+  });
+
+  it('emits real newline escapes in HYPER_SHADERS_SCRIPT and keeps valid GLSL (#3)', () => {
+    expect(HYPER_SHADERS_SCRIPT).toContain("].join('\\n')");
+    expect(HYPER_SHADERS_SCRIPT).not.toContain("].join('\\\\n')");
+  });
+
+  it('preserves live blob: mediaAliases on importProject (#7)', () => {
+    const store = useStudioStore.getState();
+    const imported = {
+      ...STARTER_TEMPLATES[0],
+      id: 'proj-zip-blob',
+      mediaAliases: [
+        {
+          id: 'm-blob',
+          alias: './bgm.mp3',
+          fileName: 'bgm.mp3',
+          kind: 'audio-bgm' as const,
+          mimeType: 'audio/mpeg',
+          sizeBytes: 1234,
+          uri: 'blob:http://localhost/abc-123'
+        }
+      ]
+    };
+    store.importProject(imported);
+    const active = selectActiveProject(useStudioStore.getState());
+    expect(active.mediaAliases).toHaveLength(1);
+    expect(active.mediaAliases[0].uri).toBe('blob:http://localhost/abc-123');
+  });
+
+  it('avoids $ replacement corruption, preserves lottie.json, and syncs codeMode (#14)', () => {
+    const project = {
+      ...STARTER_TEMPLATES[0],
+      codeMode: 'single-html' as const,
+      singleHtml: '<!doctype html><html><head></head><body><div id="p">{{price}}</div></body></html>',
+      variablesJson: JSON.stringify({ price: "$100 $& $'" })
+    };
+    const html = buildExecutableHtml(project, HYPER_SANDBOX_SCRIPT);
+    expect(html).toContain("$100 $&amp; $'");
+    expect(composeSplitToSingleHtml('<div></div>', 'body{}', "const x = '$& $$ $1';")).toContain("const x = '$& $$ $1';");
+    expect(rewriteCdnToOfflineVendor('<script>const u = "https://cdn.example.com/lottie.json";</script>', '/vendor/')).toContain('lottie.json');
+
+    const store = useStudioStore.getState();
+    store.updateActiveProject(
+      { codeMode: 'split-tabs', singleHtml: '', indexHtml: '<div id="x">Hi</div>', styleCss: '.a{color:red}', scriptJs: 'const n = 1;' },
+      { recordHistory: false }
+    );
+    store.setCodeMode('single-html');
+    expect(selectActiveProject(useStudioStore.getState()).singleHtml).toContain('.a{color:red}');
+    store.updateActiveProject({ indexHtml: '', styleCss: '', scriptJs: '' }, { recordHistory: false });
+    store.setCodeMode('split-tabs');
+    expect(selectActiveProject(useStudioStore.getState()).styleCss).toContain('.a{color:red}');
+  });
+
+  it('preserves self-closing tags in HF002 auto-fix (#19)', () => {
+    const project = {
+      ...STARTER_TEMPLATES[0],
+      codeMode: 'single-html' as const,
+      singleHtml: '<html><body><img class="clip" src="./hero.png" /></body></html>'
+    };
+    const patch = autoFixHyperframesContract(project);
+    expect(patch.singleHtml).toContain('data-start="0"');
+    expect(patch.singleHtml).toMatch(/<img[^>]*\bdata-duration="[^"]*"\s*\/>/);
   });
 });

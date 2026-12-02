@@ -2,11 +2,9 @@ export type AspectRatioId = '9:16' | '16:9' | '21:9' | '1:1';
 
 export type CodeMode = 'single-html' | 'split-tabs';
 
-export type StudioTheme = 'graphite' | 'paper';
-
 export type StudioTool = 'interact' | 'select';
 
-export type CanvasZoom = 'fit' | 0.5 | 1 | 1.5;
+export type CanvasZoom = 'fit' | 0.5 | 1;
 
 export type TrackKind = 'graphics' | 'video' | 'audio' | 'captions';
 
@@ -77,6 +75,7 @@ export interface SelectedElementInfo {
   id: string;
   tagName: string;
   textContent: string;
+  isTextEditable?: boolean;
   color: string;
   backgroundColor: string;
   fontSize: string;

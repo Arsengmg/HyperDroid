@@ -16,7 +16,7 @@ import {
   type GeminiDailyUsage,
   type GeminiModelInfo
 } from '../services/geminiClient';
-import { analyzeLibrariesAndUrls } from '../engine/aiCodeNormalizer';
+import { analyzeLibrariesAndUrls, splitSingleHtmlToTabs } from '../engine/aiCodeNormalizer';
 import { extractAndValidateHtml, syncHtmlTotalDuration } from '../services/aiStudioService';
 import { DEFAULT_MOTION_BLUR, NEUTRAL_COLOR_GRADE, type AspectRatioId, type HyperProject, type SandboxErrorPayload } from '../types/project';
 import { selectActiveProject, useStudioStore } from './useStudioStore';
@@ -35,6 +35,8 @@ export interface AiUndoSnapshot {
   scriptJs: string;
   durationSec: number;
   aspectRatio: AspectRatioId;
+  detectedLibraries: string[];
+  transparentOverlay: boolean;
 }
 
 export interface AiChatEntry {
@@ -326,9 +328,9 @@ export const useAiStudioStore = create<AiStudioState>((set, get) => ({
   },
 
   openCreateModal: () => set({ createModalOpen: true, lastError: null, statusMessage: null }),
-  closeCreateModal: () => set({ createModalOpen: false }),
+  closeCreateModal: () => set({ createModalOpen: false, isGenerating: false, statusMessage: null }),
   openAssistant: () => set({ assistantOpen: true, lastError: null, statusMessage: null }),
-  closeAssistant: () => set({ assistantOpen: false, pendingAutoFix: null }),
+  closeAssistant: () => set({ assistantOpen: false, isGenerating: false, statusMessage: null, pendingAutoFix: null }),
   openSettings: (tab = 'connection') => set({ settingsOpen: true, settingsTab: tab }),
   closeSettings: () => set({ settingsOpen: false }),
   setPendingAutoFix: (pendingAutoFix) => set({ pendingAutoFix }),
@@ -372,7 +374,9 @@ export const useAiStudioStore = create<AiStudioState>((set, get) => ({
       styleCss: target.styleCss,
       scriptJs: target.scriptJs,
       durationSec: target.durationSec,
-      aspectRatio: target.aspectRatio
+      aspectRatio: target.aspectRatio,
+      detectedLibraries: [...target.detectedLibraries],
+      transparentOverlay: target.transparentOverlay
     };
 
     set((state) => {
@@ -402,6 +406,10 @@ export const useAiStudioStore = create<AiStudioState>((set, get) => ({
   undoLastAiChange: (projectId) => {
     const stack = get().undoStackByProject[projectId] || [];
     const studio = useStudioStore.getState();
+    if (studio.activeProjectId !== projectId) {
+      studio.setStatusBanner({ kind: 'info', text: 'Proyek aktif tidak cocok dengan riwayat AI yang dipilih.' });
+      return false;
+    }
     if (stack.length === 0) {
       studio.setStatusBanner({ kind: 'info', text: 'Belum ada riwayat perubahan AI untuk di-undo.' });
       return false;
@@ -418,7 +426,9 @@ export const useAiStudioStore = create<AiStudioState>((set, get) => ({
         styleCss: latest.styleCss,
         scriptJs: latest.scriptJs,
         durationSec: latest.durationSec,
-        aspectRatio: latest.aspectRatio
+        aspectRatio: latest.aspectRatio,
+        detectedLibraries: latest.detectedLibraries,
+        transparentOverlay: latest.transparentOverlay
       },
       { recordHistory: false, reload: true }
     );
@@ -513,10 +523,20 @@ export const useAiStudioStore = create<AiStudioState>((set, get) => ({
     get().pushUndoSnapshot(active.id, opts.label);
 
     const { detectedLibraries } = analyzeLibrariesAndUrls(syncedHtml);
+    const tabPatch =
+      active.codeMode === 'split-tabs'
+        ? {
+            codeMode: 'split-tabs' as const,
+            singleHtml: syncedHtml,
+            ...splitSingleHtmlToTabs(syncedHtml)
+          }
+        : {
+            codeMode: 'single-html' as const,
+            singleHtml: syncedHtml
+          };
     studio.updateActiveProject(
       {
-        codeMode: 'single-html',
-        singleHtml: syncedHtml,
+        ...tabPatch,
         detectedLibraries,
         ...(opts.aspectRatio ? { aspectRatio: opts.aspectRatio } : {}),
         ...(opts.durationSec && Number.isFinite(opts.durationSec) && opts.durationSec >= 0.5

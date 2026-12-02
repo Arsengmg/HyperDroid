@@ -14,12 +14,15 @@ import {
   type RenderTelemetry,
   type SandboxErrorPayload,
   type SelectedElementInfo,
-  type StudioTheme,
   type StudioTool,
   type WifiServerState
 } from '../types/project';
 import { REGISTRY_BLOCKS } from '../engine/blocksRegistry';
-import { extractAiResponseCode } from '../engine/aiCodeNormalizer';
+import {
+  composeSplitToSingleHtml,
+  extractAiResponseCode,
+  splitSingleHtmlToTabs
+} from '../engine/aiCodeNormalizer';
 import {
   applySourceHtmlToProject,
   deleteClipInHtml,
@@ -32,33 +35,36 @@ import {
 } from '../engine/hyperframesContract';
 import { autoFixHyperframesContract } from '../engine/hyperframesLinter';
 
-export type StudioScreen = 'hub' | 'timeline' | 'layers' | 'code' | 'audio' | 'presets';
+export type StudioScreen = 'hub' | 'timeline' | 'code' | 'audio' | 'presets';
 export type BeatGridDivision = '1/4' | '1/8' | '1/16';
 
 const STORAGE_KEY = 'hyperdroid_projects_v22';
-const THEME_STORAGE_KEY = 'hyperdroid_theme_v22';
 const MAX_HISTORY = 50;
 
-function migrateProject(raw: Partial<HyperProject>): HyperProject {
+function migrateProject(raw: Partial<HyperProject>, stripBlobUris = false): HyperProject {
   const base = REGISTRY_BLOCKS[0].projectTemplate;
+  const rawAliases = raw.mediaAliases || [];
   return {
     ...base,
     ...raw,
     colorGrade: raw.colorGrade ? { ...NEUTRAL_COLOR_GRADE, ...raw.colorGrade } : { ...NEUTRAL_COLOR_GRADE },
     motionBlur: raw.motionBlur ? { ...DEFAULT_MOTION_BLUR, ...raw.motionBlur } : { ...DEFAULT_MOTION_BLUR },
-    mediaAliases: (raw.mediaAliases || []).filter((m) => !m.uri.startsWith('blob:')),
+    mediaAliases: stripBlobUris ? rawAliases.filter((m) => !m.uri.startsWith('blob:')) : rawAliases,
     beatMarkers: raw.beatMarkers || [],
     detectedLibraries: raw.detectedLibraries || []
   };
 }
 
 function loadSavedProjects(): HyperProject[] {
+  if (typeof localStorage === 'undefined') {
+    return [cloneProject(REGISTRY_BLOCKS[0].projectTemplate)];
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('hyperdroid_projects_v21');
     if (!raw) return [cloneProject(REGISTRY_BLOCKS[0].projectTemplate)];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.map((p) => migrateProject(p as Partial<HyperProject>));
+      return parsed.map((p) => migrateProject(p as Partial<HyperProject>, true));
     }
   } catch (err) {
     console.warn('[HyperDroid Store] Failed to load saved projects from storage:', err);
@@ -66,17 +72,39 @@ function loadSavedProjects(): HyperProject[] {
   return [cloneProject(REGISTRY_BLOCKS[0].projectTemplate)];
 }
 
-function loadTheme(): StudioTheme {
-  try {
-    const t = localStorage.getItem(THEME_STORAGE_KEY);
-    return t === 'paper' ? 'paper' : 'graphite';
-  } catch (err) {
-    console.warn('[HyperDroid Store] Failed to load theme preference:', err);
-    return 'graphite';
+function collectReferencedBlobUris(lists: HyperProject[][]): Set<string> {
+  const uris = new Set<string>();
+  for (const list of lists) {
+    for (const p of list) {
+      for (const m of p.mediaAliases) {
+        if (m.uri.startsWith('blob:')) uris.add(m.uri);
+      }
+    }
+  }
+  return uris;
+}
+
+function revokeOrphanedBlobUris(
+  candidates: string[],
+  projects: HyperProject[],
+  historyPast: HyperProject[],
+  historyFuture: HyperProject[]
+): void {
+  if (candidates.length === 0 || typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  const stillUsed = collectReferencedBlobUris([projects, historyPast, historyFuture]);
+  for (const uri of candidates) {
+    if (uri.startsWith('blob:') && !stillUsed.has(uri)) {
+      try {
+        URL.revokeObjectURL(uri);
+      } catch {
+        // ignore revoke failures
+      }
+    }
   }
 }
 
 function writeProjectsToStorage(projects: HyperProject[]): void {
+  if (typeof localStorage === 'undefined') return;
   try {
     const serializable = projects.map((p) => ({
       ...p,
@@ -85,6 +113,15 @@ function writeProjectsToStorage(projects: HyperProject[]): void {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
   } catch (err) {
     console.warn('[HyperDroid Store] Failed to persist projects to storage:', err);
+    const isQuota = err instanceof DOMException && (err.name === 'QuotaExceededError' || err.code === 22);
+    if (isQuota && typeof useStudioStore !== 'undefined') {
+      useStudioStore.setState({
+        statusBanner: {
+          kind: 'error',
+          text: 'Penyimpanan lokal penuh (QuotaExceeded). Hapus proyek lama atau ekspor ZIP agar perubahan tidak hilang.'
+        }
+      });
+    }
   }
 }
 
@@ -175,7 +212,6 @@ export interface StudioState {
   historyPast: HyperProject[];
   historyFuture: HyperProject[];
 
-  theme: StudioTheme;
   activeScreen: StudioScreen;
   inspectorSheetOpen: boolean;
   snapToGrid: boolean;
@@ -207,7 +243,6 @@ export interface StudioState {
   wifiModalOpen: boolean;
   lintModalOpen: boolean;
 
-  setTheme: (theme: StudioTheme) => void;
   setActiveScreen: (screen: StudioScreen) => void;
   setInspectorSheetOpen: (open: boolean) => void;
   toggleSnapToGrid: () => void;
@@ -246,7 +281,13 @@ export interface StudioState {
 
   setSelectedClipId: (clipId: string | null) => void;
   setSelectedElement: (el: SelectedElementInfo | null) => void;
-  updateClipTiming: (clipId: string, startSec: number, durationSec: number, trackIndex?: number) => void;
+  updateClipTiming: (
+    clipId: string,
+    startSec: number,
+    durationSec: number,
+    trackIndex?: number,
+    options?: { recordHistory?: boolean; reload?: boolean }
+  ) => void;
   splitClipAtPlayhead: (clipId: string) => void;
   duplicateClip: (clipId: string) => void;
   deleteClip: (clipId: string) => void;
@@ -262,7 +303,8 @@ export interface StudioState {
       ty?: number;
       scale?: number;
       rotateDeg?: number;
-    }
+    },
+    options?: { recordHistory?: boolean; reload?: boolean }
   ) => void;
   applyAutoFixContract: () => void;
 
@@ -292,7 +334,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   historyPast: [],
   historyFuture: [],
 
-  theme: loadTheme(),
   activeScreen: 'timeline',
   inspectorSheetOpen: false,
   snapToGrid: true,
@@ -337,25 +378,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   wifiModalOpen: false,
   lintModalOpen: false,
 
-  setTheme: (theme) => {
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch (err) {
-      console.warn('[HyperDroid Store] Failed to persist theme preference:', err);
-    }
-    set({ theme });
-  },
   setActiveScreen: (activeScreen) =>
     set({
       activeScreen,
-      inspectorSheetOpen: activeScreen === 'layers' ? true : false
+      inspectorSheetOpen: false
     }),
-  setInspectorSheetOpen: (inspectorSheetOpen) =>
-    set((state) => ({
-      inspectorSheetOpen,
-      activeScreen:
-        !inspectorSheetOpen && state.activeScreen === 'layers' ? 'timeline' : state.activeScreen
-    })),
+  setInspectorSheetOpen: (inspectorSheetOpen) => set({ inspectorSheetOpen }),
   toggleSnapToGrid: () => set({ snapToGrid: !get().snapToGrid }),
   toggleCanvasGrid: () => set({ showCanvasGrid: !get().showCanvasGrid }),
   setMasterGainDb: (db) => set({ masterGainDb: Math.max(-24, Math.min(6, Math.round(db * 2) / 2)) }),
@@ -382,12 +410,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({
       tapBpm: Math.round(clampedBpm),
       beatGridDivision: division,
-      statusBanner: { kind: 'pass', text: `Generated ${markers.length} beat markers @ ${Math.round(clampedBpm)} BPM (${division}).` }
+      statusBanner: { kind: 'pass', text: `${markers.length} penanda ketukan dibuat @ ${Math.round(clampedBpm)} BPM (${division}).` }
     });
   },
   clearBeatMarkers: () => {
     get().updateActiveProject({ beatMarkers: [] });
-    set({ statusBanner: { kind: 'info', text: 'Cleared beat markers from timeline.' } });
+    set({ statusBanner: { kind: 'info', text: 'Penanda ketukan dihapus dari timeline.' } });
   },
   setActiveTool: (activeTool) => set({ activeTool }),
   setCanvasZoom: (canvasZoom) => set({ canvasZoom }),
@@ -427,7 +455,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       selectedElement: null,
       sandboxError: null,
       previewRevision: get().previewRevision + 1,
-      statusBanner: { kind: 'pass', text: `Loaded composition: ${next.name}` }
+      statusBanner: { kind: 'pass', text: `Komposisi dimuat: ${next.name}` }
     });
   },
 
@@ -473,12 +501,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       selectedElement: null,
       sandboxError: null,
       previewRevision: get().previewRevision + 1,
-      statusBanner: { kind: 'pass', text: `Extracted AI code: ${extracted.summary}` }
+      statusBanner: { kind: 'pass', text: `Kode AI diekstrak: ${extracted.summary}` }
     });
   },
 
   importProject: (project) => {
-    const normalized = migrateProject(project);
+    const normalized = migrateProject(project, false);
     const updated = [normalized, ...get().projects];
     saveProjectsSafe(updated);
     set({
@@ -494,28 +522,45 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       selectedElement: null,
       sandboxError: null,
       previewRevision: get().previewRevision + 1,
-      statusBanner: { kind: 'pass', text: `Imported project: ${normalized.name}` }
+      statusBanner: { kind: 'pass', text: `Proyek diimpor: ${normalized.name}` }
     });
   },
 
   deleteProject: (id) => {
-    const remaining = get().projects.filter((p) => p.id !== id);
+    const state = get();
+    const removed = state.projects.find((p) => p.id === id);
+    const deletingActive = id === state.activeProjectId;
+    const remaining = state.projects.filter((p) => p.id !== id);
     const nextList = remaining.length > 0 ? remaining : [cloneProject(REGISTRY_BLOCKS[0].projectTemplate)];
     saveProjectsSafe(nextList);
-    const nextActive = nextList.some((p) => p.id === get().activeProjectId)
-      ? get().activeProjectId
+    const nextActive = nextList.some((p) => p.id === state.activeProjectId)
+      ? state.activeProjectId
       : nextList[0].id;
+    const nextPast = deletingActive ? [] : state.historyPast;
+    const nextFuture = deletingActive ? [] : state.historyFuture;
+    if (removed) {
+      revokeOrphanedBlobUris(
+        removed.mediaAliases.map((m) => m.uri),
+        nextList,
+        nextPast,
+        nextFuture
+      );
+    }
     set({
       projects: nextList,
       activeProjectId: nextActive,
-      historyPast: [],
-      historyFuture: [],
-      currentTimeSec: 0,
-      isPlaying: false,
-      selectedClipId: null,
-      selectedElement: null,
-      sandboxError: null,
-      previewRevision: get().previewRevision + 1
+      ...(deletingActive
+        ? {
+            historyPast: [],
+            historyFuture: [],
+            currentTimeSec: 0,
+            isPlaying: false,
+            selectedClipId: null,
+            selectedElement: null,
+            sandboxError: null,
+            previewRevision: state.previewRevision + 1
+          }
+        : {})
     });
   },
 
@@ -596,7 +641,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setCodeMode: (mode) => {
     const active = selectActiveProject(get());
     if (active.codeMode === mode) return;
-    get().updateActiveProject({ codeMode: mode }, { reload: true });
+    if (mode === 'single-html') {
+      const synthesized = active.singleHtml.trim()
+        ? active.singleHtml
+        : composeSplitToSingleHtml(active.indexHtml, active.styleCss, active.scriptJs);
+      get().updateActiveProject({ codeMode: mode, singleHtml: synthesized }, { reload: true });
+    } else {
+      const hasSplit = Boolean(active.indexHtml.trim() || active.styleCss.trim() || active.scriptJs.trim());
+      if (!hasSplit && active.singleHtml.trim()) {
+        const tabs = splitSingleHtmlToTabs(active.singleHtml);
+        get().updateActiveProject({ codeMode: mode, ...tabs }, { reload: true });
+      } else {
+        get().updateActiveProject({ codeMode: mode }, { reload: true });
+      }
+    }
   },
 
   setAspectRatio: (aspectRatio) => {
@@ -640,7 +698,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setSelectedClipId: (selectedClipId) => set({ selectedClipId }),
   setSelectedElement: (selectedElement) => set({ selectedElement }),
 
-  updateClipTiming: (clipId, startSec, durationSec, trackIndex) => {
+  updateClipTiming: (clipId, startSec, durationSec, trackIndex, options) => {
     if (!Number.isFinite(startSec) || !Number.isFinite(durationSec)) return;
     const active = selectActiveProject(get());
     const html = getActiveSourceHtml(active);
@@ -648,7 +706,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const safeDur = Math.max(0.2, durationSec);
     const nextHtml = patchClipTimingInHtml(html, clipId, safeStart, safeDur, trackIndex);
     if (nextHtml === html) return;
-    get().updateActiveProject(applySourceHtmlToProject(active, nextHtml), { reload: true });
+    get().updateActiveProject(applySourceHtmlToProject(active, nextHtml), {
+      recordHistory: options?.recordHistory ?? true,
+      reload: options?.reload ?? true
+    });
   },
 
   splitClipAtPlayhead: (clipId) => {
@@ -656,11 +717,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const html = getActiveSourceHtml(active);
     const nextHtml = splitClipInHtml(html, clipId, get().currentTimeSec);
     if (nextHtml === html) {
-      set({ statusBanner: { kind: 'info', text: 'Move playhead inside the clip bounds to split.' } });
+      set({ statusBanner: { kind: 'info', text: 'Geser playhead ke dalam rentang klip untuk memotong.' } });
       return;
     }
     get().updateActiveProject(applySourceHtmlToProject(active, nextHtml), { reload: true });
-    set({ statusBanner: { kind: 'pass', text: `Split clip ${clipId} at ${get().currentTimeSec.toFixed(2)}s` } });
+    set({ statusBanner: { kind: 'pass', text: `Klip ${clipId} dipotong di ${get().currentTimeSec.toFixed(2)}d` } });
   },
 
   duplicateClip: (clipId) => {
@@ -689,22 +750,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const html = getActiveSourceHtml(active);
     const nextHtml = insertClipBlockIntoHtml(html, stamped);
     get().updateActiveProject(applySourceHtmlToProject(active, nextHtml), { reload: true });
-    set({ statusBanner: { kind: 'pass', text: `Inserted ${label || 'block'} at ${startStr}s` } });
+    set({ statusBanner: { kind: 'pass', text: `Menyisipkan ${label || 'blok'} di ${startStr}d` } });
   },
 
-  commitElementProps: (elementId, patch) => {
+  commitElementProps: (elementId, patch, options) => {
     const active = selectActiveProject(get());
     const html = getActiveSourceHtml(active);
     const nextHtml = patchElementPropsInHtml(html, elementId, patch);
     if (nextHtml === html) return;
-    get().updateActiveProject(applySourceHtmlToProject(active, nextHtml));
+    get().updateActiveProject(applySourceHtmlToProject(active, nextHtml), {
+      recordHistory: options?.recordHistory ?? true,
+      reload: options?.reload ?? false
+    });
   },
 
   applyAutoFixContract: () => {
     const active = selectActiveProject(get());
     const patch = autoFixHyperframesContract(active);
     get().updateActiveProject(patch, { reload: true });
-    set({ statusBanner: { kind: 'pass', text: 'Applied automatic HyperFrames contract fixes.' } });
+    set({ statusBanner: { kind: 'pass', text: 'Perbaikan kontrak HyperFrames otomatis diterapkan.' } });
   },
 
   setSandboxError: (sandboxError) => set({ sandboxError }),
@@ -730,9 +794,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   addMediaAlias: (alias) => {
-    const active = selectActiveProject(get());
+    const state = get();
+    const active = selectActiveProject(state);
+    const replaced = active.mediaAliases.filter((m) => m.alias === alias.alias && m.uri !== alias.uri).map((m) => m.uri);
     const filtered = active.mediaAliases.filter((m) => m.alias !== alias.alias);
-    get().updateActiveProject({ mediaAliases: [...filtered, alias] }, { reload: true });
+    state.updateActiveProject({ mediaAliases: [...filtered, alias] }, { reload: true });
+    const after = get();
+    revokeOrphanedBlobUris(replaced, after.projects, after.historyPast, after.historyFuture);
   },
 
   updateMediaAlias: (aliasId, patch) => {
@@ -754,15 +822,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   removeMediaAlias: (aliasId) => {
-    const active = selectActiveProject(get());
+    const state = get();
+    const active = selectActiveProject(state);
     const target = active.mediaAliases.find((m) => m.id === aliasId);
-    if (target && target.uri.startsWith('blob:')) {
-      URL.revokeObjectURL(target.uri);
-    }
-    get().updateActiveProject(
+    state.updateActiveProject(
       { mediaAliases: active.mediaAliases.filter((m) => m.id !== aliasId) },
       { reload: true }
     );
+    if (target) {
+      const after = get();
+      revokeOrphanedBlobUris([target.uri], after.projects, after.historyPast, after.historyFuture);
+    }
   },
 
   setPromptModalOpen: (promptModalOpen) => set({ promptModalOpen }),
