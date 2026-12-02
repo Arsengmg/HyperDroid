@@ -30,9 +30,21 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
   const [tab, setTab] = useState<EditorTab>('html');
   const cmHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const isApplyingExternalRef = useRef(false);
 
   const effectiveTab: EditorTab =
     project.codeMode === 'single-html' && (tab === 'css' || tab === 'js') ? 'html' : tab;
+
+  const currentStoreDoc =
+    effectiveTab === 'vars-json'
+      ? project.variablesJson
+      : project.codeMode === 'single-html'
+        ? project.singleHtml
+        : effectiveTab === 'html'
+          ? project.indexHtml
+          : effectiveTab === 'css'
+            ? project.styleCss
+            : project.scriptJs;
 
   useEffect(() => {
     if (effectiveTab === 'vars-ui') {
@@ -70,7 +82,7 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
         oneDark,
         langExt,
         EditorView.updateListener.of((update) => {
-          if (!update.docChanged) return;
+          if (!update.docChanged || isApplyingExternalRef.current) return;
           const nextText = update.state.doc.toString();
           const state = useStudioStore.getState();
           const active = selectActiveProject(state);
@@ -99,6 +111,23 @@ export const CodeEditorPane: React.FC<CodeEditorPaneProps> = ({
       viewRef.current = null;
     };
   }, [project.id, project.codeMode, effectiveTab]);
+
+  // Keep CodeMirror synchronized with Undo/Redo, AI Studio revisions, and Linter Auto-Fix
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || effectiveTab === 'vars-ui') return;
+    const editorDoc = view.state.doc.toString();
+    if (editorDoc !== currentStoreDoc) {
+      isApplyingExternalRef.current = true;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: editorDoc.length, insert: currentStoreDoc }
+        });
+      } finally {
+        isApplyingExternalRef.current = false;
+      }
+    }
+  }, [currentStoreDoc, effectiveTab]);
 
   const variables = parseVariablesSchema(project.variablesJson);
 

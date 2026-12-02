@@ -54,6 +54,7 @@ export const ProjectHubScreen: React.FC = () => {
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [importingZip, setImportingZip] = useState(false);
   const [wifiBusy, setWifiBusy] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
 
   const previewExtract = pasteText.trim() ? extractAiResponseCode(pasteText) : null;
@@ -171,14 +172,14 @@ export const ProjectHubScreen: React.FC = () => {
           <div className="row-between">
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
-                <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#f8fafc' }}>
+                <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--on-surface)' }}>
                   Hybrid AI Studio
                 </h2>
                 <span className={aiMode === 'gemini' ? 'ai-badge-yellow' : 'ai-badge-emerald'}>
                   {aiMode === 'gemini' ? 'Gemini API' : 'Tanpa Key'}
                 </span>
               </div>
-              <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#9ca3af' }}>
+              <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--on-surface-variant)' }}>
                 Buat video baru dari ide teks dengan {activeSkillsCount} Skill aktif.
               </p>
             </div>
@@ -394,17 +395,39 @@ export const ProjectHubScreen: React.FC = () => {
                     {dims.width}x{dims.height} &bull; {proj.fps} FPS &bull; {proj.durationSec.toFixed(1)}s
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-icon btn-danger"
-                  aria-label={`Hapus proyek ${proj.name}`}
-                  onClick={() => {
-                    deleteProject(proj.id);
-                    clearProjectAiState(proj.id);
-                  }}
-                >
-                  <TrashIcon />
-                </button>
+                {confirmDeleteId === proj.id ? (
+                  <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      style={{ minHeight: '40px', padding: '0 10px', fontSize: '11px' }}
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        deleteProject(proj.id);
+                        clearProjectAiState(proj.id);
+                      }}
+                    >
+                      Yakin Hapus?
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ minHeight: '40px', padding: '0 8px', fontSize: '11px' }}
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-danger"
+                    aria-label={`Hapus proyek ${proj.name}`}
+                    onClick={() => setConfirmDeleteId(proj.id)}
+                  >
+                    <TrashIcon />
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`btn btn-icon ${isActive ? 'btn-primary' : ''}`}

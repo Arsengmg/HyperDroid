@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useStudioStore } from '../store/useStudioStore';
 import { isAndroidNative, startWifiPushServer, stopWifiPushServer } from '../engine/nativeBridge';
 import { copyTextSafe } from '../services/aiStudioService';
+import { useDialogA11y } from './useDialogA11y';
 
 export const WifiPushModal: React.FC = () => {
   const open = useStudioStore((s) => s.wifiModalOpen);
@@ -10,15 +11,10 @@ export const WifiPushModal: React.FC = () => {
   const setWifiState = useStudioStore((s) => s.setWifiState);
   const setStatusBanner = useStudioStore((s) => s.setStatusBanner);
   const [busy, setBusy] = useState(false);
+  const [allowLan, setAllowLan] = useState(false);
+  const frameRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, setOpen]);
+  useDialogA11y(open, frameRef, () => setOpen(false));
 
   if (!open) return null;
 
@@ -32,7 +28,7 @@ export const WifiPushModal: React.FC = () => {
         await stopWifiPushServer();
         setWifiState({ ...wifiState, running: false });
       } else {
-        const next = await startWifiPushServer();
+        const next = await startWifiPushServer(wifiState.port || 8765, !allowLan);
         setWifiState(next);
       }
     } catch (err) {
@@ -55,6 +51,7 @@ export const WifiPushModal: React.FC = () => {
   return (
     <div className="modal-backdrop" role="presentation" onClick={() => setOpen(false)}>
       <div
+        ref={frameRef}
         className="modal-frame"
         role="dialog"
         aria-modal="true"
@@ -90,7 +87,22 @@ export const WifiPushModal: React.FC = () => {
 
           {!isAndroidNative() && (
             <div className="badge warn">
-              WEB PREVIEW: Local HTTP socket server binds inside the Android APK on port 8765.
+              WEB PREVIEW: Server socket HTTP lokal berjalan di dalam APK Android pada port 8765.
+            </div>
+          )}
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', minHeight: '44px', fontSize: '12px' }}>
+            <input
+              type="checkbox"
+              checked={allowLan}
+              disabled={wifiState.running}
+              onChange={(e) => setAllowLan(e.target.checked)}
+            />
+            <span>Izinkan koneksi LAN Wi-Fi (jika tidak dicentang, hanya ADB/localhost 127.0.0.1 — disarankan)</span>
+          </label>
+          {allowLan && (
+            <div className="badge warn" style={{ whiteSpace: 'normal' }}>
+              Peringatan: Traffic Wi-Fi push menggunakan HTTP lokal tanpa TLS. Gunakan hanya di jaringan tepercaya.
             </div>
           )}
 

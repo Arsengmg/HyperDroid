@@ -3,11 +3,11 @@ import { selectActiveProject, useStudioStore, type BeatGridDivision } from '../s
 import { isAndroidNative, pickNativeMedia } from '../engine/nativeBridge';
 import { formatBytes } from '../engine/preflightAudit';
 import { computeAudioWaveformPeaks } from '../engine/audioWaveform';
-import { readStereoMeterDb } from '../engine/audioMeterBridge';
+import { readStereoMeterDb, resumePreviewAudioContext } from '../engine/audioMeterBridge';
 import { formatSmpteTimecode } from '../engine/hyperSandbox';
 import { copyTextSafe } from '../services/aiStudioService';
 import type { MediaKind } from '../types/project';
-import { CopyIcon, FlagIcon, MuteIcon, PlusIcon, TrashIcon, VolumeIcon } from './Icons';
+import { CopyIcon, FlagIcon, MuteIcon, PauseIcon, PlayIcon, PlusIcon, TrashIcon, VolumeIcon } from './Icons';
 
 const KIND_OPTIONS: Array<{ kind: MediaKind; shortLabel: string; accept: string; defaultAlias: string }> = [
   { kind: 'audio-bgm', shortLabel: 'Musik Latar (MP3/WAV)', accept: 'audio/*', defaultAlias: './audio.mp3' },
@@ -73,12 +73,14 @@ const StereoVuMeter: React.FC = () => {
 export const AudioEngineScreen: React.FC = () => {
   const project = useStudioStore(selectActiveProject);
   const currentTimeSec = useStudioStore((s) => s.currentTimeSec);
+  const isPlaying = useStudioStore((s) => s.isPlaying);
   const masterGainDb = useStudioStore((s) => s.masterGainDb);
   const masterMuted = useStudioStore((s) => s.masterMuted);
   const monoSum = useStudioStore((s) => s.monoSum);
   const tapBpm = useStudioStore((s) => s.tapBpm);
   const beatGridDivision = useStudioStore((s) => s.beatGridDivision);
 
+  const setPlaying = useStudioStore((s) => s.setPlaying);
   const setMasterGainDb = useStudioStore((s) => s.setMasterGainDb);
   const toggleMasterMuted = useStudioStore((s) => s.toggleMasterMuted);
   const toggleMonoSum = useStudioStore((s) => s.toggleMonoSum);
@@ -101,6 +103,10 @@ export const AudioEngineScreen: React.FC = () => {
 
   const audioTracks = useMemo(
     () => project.mediaAliases.filter((m) => m.kind === 'audio-bgm' || m.kind === 'audio-sfx'),
+    [project.mediaAliases]
+  );
+  const visualAliases = useMemo(
+    () => project.mediaAliases.filter((m) => m.kind === 'video-bg' || m.kind === 'image'),
     [project.mediaAliases]
   );
 
@@ -165,7 +171,10 @@ export const AudioEngineScreen: React.FC = () => {
           muted: false,
           solo: false
         });
-        setStatusBanner({ kind: 'pass', text: `Audio terpasang: ${picked.fileName || alias}` });
+        setStatusBanner({
+          kind: 'pass',
+          text: `${selectedKind.startsWith('audio') ? 'Audio' : 'Media'} terpasang: ${picked.fileName || alias}`
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setStatusBanner({ kind: 'error', text: `Gagal memasang media: ${msg}` });
@@ -234,14 +243,30 @@ export const AudioEngineScreen: React.FC = () => {
     <div className="screen-scroll thin-scroll">
       <div className="screen-container">
         {/* Header Audio Awam-Friendly */}
-        <section className="hub-title-row" style={{ flexWrap: 'wrap' }}>
+        <section className="hub-title-row" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <div>
             <h1 style={{ margin: 0, fontSize: '20px', fontWeight: 700 }}>Audio &amp; Musik</h1>
             <p style={{ margin: '3px 0 0', fontSize: '12px', color: 'var(--on-surface-variant)' }}>
-              Kualitas Audio: Jernih (AAC 256kbps)
+              Kualitas Audio: Jernih (AAC 256kbps) &bull;{' '}
+              <span className="tabular">{formatSmpteTimecode(currentTimeSec, project.fps)}</span>
             </p>
           </div>
-          <span className="badge pass tabular">{audioTracks.length} Audio Aktif</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              className={`btn ${isPlaying ? 'btn-active' : 'btn-primary'}`}
+              style={{ minHeight: '40px', padding: '0 12px' }}
+              onClick={() => {
+                resumePreviewAudioContext();
+                setPlaying(!isPlaying);
+              }}
+              aria-label={isPlaying ? 'Jeda preview audio' : 'Putar preview audio'}
+            >
+              {isPlaying ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
+              <span>{isPlaying ? 'Jeda' : 'Putar'}</span>
+            </button>
+            <span className="badge pass tabular">{audioTracks.length} Audio</span>
+          </div>
         </section>
 
         {/* 1. Pasang Audio / Media */}
@@ -388,6 +413,40 @@ export const AudioEngineScreen: React.FC = () => {
             })
           )}
         </section>
+
+        {/* 2b. Video Latar & Gambar Terpasang */}
+        {visualAliases.length > 0 && (
+          <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} aria-label="Video dan Gambar Terpasang">
+            <div className="section-header">
+              <h2 className="section-title">Video Latar &amp; Gambar Terpasang</h2>
+              <span className="badge cyan tabular">{visualAliases.length}</span>
+            </div>
+            {visualAliases.map((vis) => (
+              <div key={vis.id} className="card row-between" style={{ gap: '10px' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '10px', color: 'var(--tertiary)', fontWeight: 700 }}>
+                    {vis.kind === 'video-bg' ? 'Video Latar' : 'Gambar / Logo'} &bull;{' '}
+                    <span className="mono">{vis.alias}</span>
+                  </div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {vis.fileName}
+                  </div>
+                  <div className="tabular" style={{ fontSize: '11px', color: 'var(--on-surface-variant)' }}>
+                    {formatBytes(vis.sizeBytes)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-icon btn-danger"
+                  aria-label={`Hapus ${vis.fileName}`}
+                  onClick={() => removeMediaAlias(vis.id)}
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
 
         {/* 3. Auto-Sync Beat */}
         <section className="card" aria-label="Auto-Sync Beat Timeline">
@@ -541,11 +600,21 @@ export const AudioEngineScreen: React.FC = () => {
             {project.mediaAliases.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 {project.mediaAliases.map((m) => (
-                  <div key={m.id} className="card-well row-between">
-                    <span className="mono" style={{ fontSize: '11px', color: 'var(--primary)' }}>{m.alias}</span>
-                    <span style={{ fontSize: '11px', color: 'var(--on-surface-variant)' }}>
-                      {m.fileName} ({formatBytes(m.sizeBytes)})
-                    </span>
+                  <div key={m.id} className="card-well row-between" style={{ gap: '8px' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="mono" style={{ fontSize: '11px', color: 'var(--primary)' }}>{m.alias}</div>
+                      <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {m.fileName} ({formatBytes(m.sizeBytes)})
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-icon btn-danger"
+                      aria-label={`Hapus alias ${m.alias}`}
+                      onClick={() => removeMediaAlias(m.id)}
+                    >
+                      <TrashIcon />
+                    </button>
                   </div>
                 ))}
               </div>

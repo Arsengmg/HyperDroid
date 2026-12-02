@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
 import { useAiStudioStore } from '../store/useAiStudioStore';
-import { getActiveSourceHtml } from '../engine/hyperframesContract';
+import { composeSplitToSingleHtml } from '../engine/aiCodeNormalizer';
 import { GeminiApiError, generateWithFallbackQueue } from '../services/geminiClient';
 import {
   buildHyperDroidPrompt,
@@ -9,6 +9,7 @@ import {
   readClipboardSafe
 } from '../services/aiStudioService';
 import { useAiViewportHeight } from './useAiViewportHeight';
+import { useDialogA11y } from './useDialogA11y';
 import {
   ClipboardIcon,
   CloseIcon,
@@ -65,11 +66,19 @@ const AiAssistantSheetContent: React.FC = () => {
 
   const abortRef = useRef<AbortController | null>(null);
   const manualPasteRef = useRef<HTMLTextAreaElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogA11y(true, sheetRef, handleClose);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      useAiStudioStore.getState().setGenerationState({
+        isGenerating: false,
+        statusMessage: null,
+        activeModelName: null
+      });
     };
   }, []);
 
@@ -118,7 +127,7 @@ const AiAssistantSheetContent: React.FC = () => {
       const currentHtml =
         storeProject.codeMode === 'single-html'
           ? storeProject.singleHtml
-          : getActiveSourceHtml(storeProject);
+          : composeSplitToSingleHtml(storeProject.indexHtml, storeProject.styleCss, storeProject.scriptJs);
 
       const { systemInstruction, userPrompt } = buildHyperDroidPrompt({
         intent,
@@ -211,7 +220,14 @@ const AiAssistantSheetContent: React.FC = () => {
           lastError: { message, suggestBridge }
         });
       } finally {
-        if (abortRef.current === controller) abortRef.current = null;
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          useAiStudioStore.getState().setGenerationState({
+            isGenerating: false,
+            statusMessage: null,
+            activeModelName: null
+          });
+        }
       }
     },
     [applyAiResultToActiveProject, refreshDailyUsage]
@@ -243,7 +259,7 @@ const AiAssistantSheetContent: React.FC = () => {
       const currentHtml =
         storeProject.codeMode === 'single-html'
           ? storeProject.singleHtml
-          : getActiveSourceHtml(storeProject);
+          : composeSplitToSingleHtml(storeProject.indexHtml, storeProject.styleCss, storeProject.scriptJs);
       const { fullBridgePrompt } = buildHyperDroidPrompt({
         intent: 'autofix',
         userRequest: 'Perbaiki error runtime ini sampai berjalan mulus.',
@@ -294,7 +310,9 @@ const AiAssistantSheetContent: React.FC = () => {
     setGenerationState({ lastError: null });
     try {
       const currentHtml =
-        project.codeMode === 'single-html' ? project.singleHtml : getActiveSourceHtml(project);
+        project.codeMode === 'single-html'
+          ? project.singleHtml
+          : composeSplitToSingleHtml(project.indexHtml, project.styleCss, project.scriptJs);
       const { fullBridgePrompt } = buildHyperDroidPrompt({
         intent: 'revise',
         userRequest: reqText,
@@ -371,6 +389,7 @@ const AiAssistantSheetContent: React.FC = () => {
   return (
     <div className="ai-modal-backdrop" role="presentation" onClick={handleClose}>
       <div
+        ref={sheetRef}
         className="ai-sheet"
         role="dialog"
         aria-modal="true"
@@ -379,12 +398,12 @@ const AiAssistantSheetContent: React.FC = () => {
       >
         <div className="ai-sheet-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-            <span style={{ color: '#FACC15', display: 'inline-flex', flexShrink: 0 }}>
+            <span style={{ color: 'var(--primary)', display: 'inline-flex', flexShrink: 0 }}>
               <SparklesIcon size={18} />
             </span>
             <div style={{ minWidth: 0 }}>
-              <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>Asisten AI</h2>
-              <div style={{ fontSize: '11px', color: '#9ca3af', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--on-surface)' }}>Asisten AI</h2>
+              <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {project.name} &bull; {activeSkillsCount} Skill Aktif
               </div>
             </div>
@@ -450,7 +469,7 @@ const AiAssistantSheetContent: React.FC = () => {
 
           {/* Chat History */}
           {chatMessages.length === 0 ? (
-            <div className="ai-surface-well" style={{ fontSize: '12px', color: '#9ca3af' }}>
+            <div className="ai-surface-well" style={{ fontSize: '12px', color: 'var(--on-surface-variant)' }}>
               Minta AI mengubah teks, warna, animasi, atau menambah ketukan audio tanpa keluar dari Editor. Setiap revisi otomatis disimpan di riwayat <strong>Undo</strong>.
             </div>
           ) : (
@@ -487,10 +506,10 @@ const AiAssistantSheetContent: React.FC = () => {
           {isGenerating && (
             <div className="ai-status-loading" role="status">
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: '12px', fontWeight: 700, color: '#FACC15' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>
                   {activeModelName || 'Gemini'} sedang merevisi...
                 </div>
-                <div style={{ fontSize: '11px', color: '#cbd5e1', marginTop: '2px' }}>
+                <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)', marginTop: '2px' }}>
                   {statusMessage || 'Memperbarui HTML/CSS/JS tanpa merusak timeline'}
                 </div>
               </div>

@@ -1,7 +1,6 @@
 import React from 'react';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
 import {
-  ClipboardIcon,
   ExportIcon,
   HyperDroidLogoIcon,
   RedoIcon,
@@ -76,17 +75,6 @@ export const StudioHeader: React.FC = () => {
             <RedoIcon />
           </button>
         </div>
-
-        <button
-          type="button"
-          className={`btn ${inHubOrCode ? 'btn-active' : ''}`}
-          onClick={() => setActiveScreen(inHubOrCode ? 'timeline' : 'hub')}
-          aria-pressed={inHubOrCode}
-          style={{ padding: '0 10px' }}
-        >
-          <ClipboardIcon size={15} />
-          <span>Tempel AI</span>
-        </button>
 
         <button
           type="button"

@@ -9,6 +9,7 @@ import {
 } from '../services/aiStudioService';
 import type { AspectRatioId } from '../types/project';
 import { useAiViewportHeight } from './useAiViewportHeight';
+import { useDialogA11y } from './useDialogA11y';
 import {
   ClipboardIcon,
   CloseIcon,
@@ -86,11 +87,19 @@ const AiCreateModalContent: React.FC = () => {
 
   const abortRef = useRef<AbortController | null>(null);
   const manualPasteRef = useRef<HTMLTextAreaElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogA11y(true, sheetRef, handleClose);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      useAiStudioStore.getState().setGenerationState({
+        isGenerating: false,
+        statusMessage: null,
+        activeModelName: null
+      });
     };
   }, []);
 
@@ -193,7 +202,14 @@ const AiCreateModalContent: React.FC = () => {
         lastError: { message, suggestBridge }
       });
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        useAiStudioStore.getState().setGenerationState({
+          isGenerating: false,
+          statusMessage: null,
+          activeModelName: null
+        });
+      }
     }
   }
 
@@ -272,6 +288,7 @@ const AiCreateModalContent: React.FC = () => {
   return (
     <div className="ai-modal-backdrop" role="presentation" onClick={handleClose}>
       <div
+        ref={sheetRef}
         className="ai-sheet"
         role="dialog"
         aria-modal="true"
@@ -280,12 +297,12 @@ const AiCreateModalContent: React.FC = () => {
       >
         <div className="ai-sheet-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-            <span style={{ color: '#FACC15', display: 'inline-flex', flexShrink: 0 }}>
+            <span style={{ color: 'var(--primary)', display: 'inline-flex', flexShrink: 0 }}>
               <WandIcon size={18} />
             </span>
             <div style={{ minWidth: 0 }}>
-              <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>Buat dengan AI</h2>
-              <div style={{ fontSize: '11px', color: '#9ca3af', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--on-surface)' }}>Buat dengan AI</h2>
+              <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {settings.mode === 'gemini' ? 'Mode Gemini API (BYOK)' : 'Mode Tanpa Key (Prompt Bridge)'}
               </div>
             </div>
@@ -432,8 +449,8 @@ const AiCreateModalContent: React.FC = () => {
           {/* Active Skills Indicator */}
           <div className="row-between ai-surface-well">
             <div>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#f8fafc' }}>Skill Gaya &amp; Engine</div>
-              <div style={{ fontSize: '11px', color: '#9ca3af' }}>
+              <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--on-surface)' }}>Skill Gaya &amp; Engine</div>
+              <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)' }}>
                 Otomatis disuntikkan ke instruksi AI
               </div>
             </div>
@@ -451,10 +468,10 @@ const AiCreateModalContent: React.FC = () => {
           {isGenerating && (
             <div className="ai-status-loading" role="status">
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: '12px', fontWeight: 700, color: '#FACC15' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>
                   {activeModelName || 'Gemini'} sedang menulis kode...
                 </div>
-                <div style={{ fontSize: '11px', color: '#cbd5e1', marginTop: '2px' }}>
+                <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)', marginTop: '2px' }}>
                   {statusMessage || 'Menyiapkan animasi 100vw x 100vh sinkron timeline'}
                 </div>
               </div>

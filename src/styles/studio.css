@@ -12,17 +12,16 @@
   --on-surface-variant: #bbcabf;
   --outline: #86948a;
   --outline-variant: #3c4a42;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-subtle: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --border-control: #66756c;
 
   --primary: #4edea3;
-  --primary-fixed: #6ffbbe;
   --primary-container: #10b981;
   --on-primary: #003824;
   --on-primary-container: #042117;
 
   --secondary: #45dfa4;
-  --secondary-container: #00bd85;
   --tertiary: #4cd7f6;
   --on-tertiary: #003640;
   --tertiary-container: #00b2d0;
@@ -38,7 +37,6 @@
   --accent: var(--primary);
   --danger: var(--error);
   --signal-pass: var(--primary);
-  --border-control: var(--border-strong);
   --bg-raised: var(--surface-high);
 
   --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -213,7 +211,9 @@ textarea {
 .brand-title-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .brand-title {
@@ -222,6 +222,8 @@ textarea {
   letter-spacing: -0.02em;
   color: var(--on-surface);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-sub {
@@ -241,14 +243,19 @@ textarea {
 }
 
 .header-undo-cluster {
-  display: none;
+  display: flex;
   align-items: center;
   gap: 4px;
 }
 
-@media (min-width: 520px) {
-  .header-undo-cluster {
-    display: flex;
+@media (max-width: 420px) {
+  .studio-header {
+    padding: var(--safe-top) 8px 0;
+    gap: 6px;
+  }
+  .brand-switcher {
+    gap: 6px;
+    padding: 4px;
   }
 }
 
@@ -281,6 +288,8 @@ textarea {
 
 /* Status Banner */
 .status-strip {
+  position: relative;
+  z-index: 100;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -301,6 +310,12 @@ textarea {
   border-left: 3px solid var(--error);
   background: rgba(147, 0, 10, 0.25);
   color: var(--error);
+}
+
+.status-strip.warn {
+  border-left: 3px solid var(--warn);
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--warn);
 }
 
 .status-strip.info {
@@ -373,7 +388,7 @@ textarea {
   min-height: 40px;
   padding: 0 12px;
   border-radius: var(--r-md);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   background: var(--surface-high);
   color: var(--on-surface);
   font-size: 12px;
@@ -445,7 +460,7 @@ textarea {
   gap: 5px;
   padding: 3px 8px;
   border-radius: var(--r-sm);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   background: var(--surface-high);
   color: var(--on-surface-variant);
   font-family: var(--font-mono);
@@ -487,7 +502,7 @@ textarea {
   min-height: 44px;
   padding: 8px 11px;
   border-radius: var(--r-md);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-control);
   background: var(--surface-lowest);
   color: var(--on-surface);
   font-size: 13px;
@@ -498,7 +513,6 @@ textarea {
 .select:focus,
 .textarea:focus {
   border-color: var(--primary);
-  outline: none;
 }
 
 .textarea {
@@ -917,14 +931,14 @@ textarea {
 
 .canvas-selection-tag {
   position: absolute;
-  top: -19px;
+  top: -25px;
   left: -1px;
-  padding: 1px 5px;
-  border-radius: 3px;
+  padding: 2px 7px;
+  border-radius: 4px;
   background: var(--tertiary);
   color: var(--on-tertiary);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -932,12 +946,11 @@ textarea {
 .stage-hud-bar {
   flex-shrink: 0;
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   padding: 4px 10px 6px;
-  overflow-x: auto;
 }
 
 /* Single-Row Locked NLE Transport Bar */
@@ -1159,17 +1172,17 @@ textarea {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 12px;
+  width: 24px;
   cursor: ew-resize;
   z-index: 3;
 }
 .nle-trim-handle.left {
   left: 0;
-  background: linear-gradient(90deg, rgba(78, 222, 163, 0.35), transparent);
+  background: linear-gradient(90deg, rgba(78, 222, 163, 0.45) 0, rgba(78, 222, 163, 0.16) 8px, transparent 10px);
 }
 .nle-trim-handle.right {
   right: 0;
-  background: linear-gradient(270deg, rgba(78, 222, 163, 0.35), transparent);
+  background: linear-gradient(270deg, rgba(78, 222, 163, 0.45) 0, rgba(78, 222, 163, 0.16) 8px, transparent 10px);
 }
 
 .waveform-bars {
@@ -1187,18 +1200,6 @@ textarea {
   min-width: 2px;
   background: linear-gradient(to top, var(--primary), var(--tertiary));
   border-radius: 1px;
-}
-
-.nle-quick-strip {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  background: var(--surface-low);
-  border-top: 1px solid var(--border-subtle);
-  overflow-x: auto;
 }
 
 /* =========================================================
@@ -1469,14 +1470,14 @@ textarea {
 }
 
 /* =========================================================
-   HYBRID AI STUDIO (DARK OBSIDIAN + CYBER-YELLOW #FACC15)
+   HYBRID AI STUDIO (BASALT & PHOSPHOR DESIGN SYSTEM)
    ========================================================= */
 .ai-hero-card {
   background:
-    radial-gradient(circle at 92% 14%, rgba(250, 204, 21, 0.14), transparent 52%),
-    radial-gradient(circle at 8% 92%, rgba(16, 185, 129, 0.10), transparent 52%),
-    #101218;
-  border: 1px solid #222632;
+    radial-gradient(circle at 92% 14%, rgba(76, 215, 246, 0.12), transparent 52%),
+    radial-gradient(circle at 8% 92%, rgba(78, 222, 163, 0.12), transparent 52%),
+    var(--surface-low);
+  border: 1px solid var(--border-control);
   border-radius: 16px;
   padding: 16px;
   display: flex;
@@ -1488,7 +1489,7 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(7, 8, 11, 0.82);
+  background: rgba(9, 15, 21, 0.84);
   backdrop-filter: blur(8px);
   display: flex;
   align-items: flex-end;
@@ -1507,8 +1508,8 @@ textarea {
   width: 100%;
   max-width: 640px;
   max-height: min(90dvh, calc(var(--ai-vh, 100dvh) - 12px));
-  background: #07080B;
-  border-top: 1px solid #222632;
+  background: var(--surface-lowest);
+  border-top: 1px solid var(--border-control);
   border-radius: 20px 20px 0 0;
   display: flex;
   flex-direction: column;
@@ -1519,7 +1520,7 @@ textarea {
 
 @media (min-width: 640px) {
   .ai-sheet {
-    border: 1px solid #222632;
+    border: 1px solid var(--border-control);
     border-radius: 20px;
     max-height: min(86dvh, calc(var(--ai-vh, 100dvh) - 24px));
     padding-bottom: 0;
@@ -1545,8 +1546,8 @@ textarea {
   justify-content: space-between;
   gap: 10px;
   padding: 12px 16px;
-  background: #101218;
-  border-bottom: 1px solid #222632;
+  background: var(--surface-low);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .ai-sheet-body {
@@ -1566,13 +1567,13 @@ textarea {
   flex-direction: column;
   gap: 8px;
   padding: 12px 16px;
-  background: #101218;
-  border-top: 1px solid #222632;
+  background: var(--surface-low);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .ai-card {
-  background: #101218;
-  border: 1px solid #222632;
+  background: var(--surface-container);
+  border: 1px solid var(--border-subtle);
   border-radius: 14px;
   padding: 14px;
   display: flex;
@@ -1581,8 +1582,8 @@ textarea {
 }
 
 .ai-surface-well {
-  background: #181B23;
-  border: 1px solid #222632;
+  background: var(--surface-high);
+  border: 1px solid var(--border-control);
   border-radius: 12px;
   padding: 10px 12px;
 }
@@ -1596,9 +1597,9 @@ textarea {
   min-height: 44px;
   padding: 0 16px;
   border-radius: 12px;
-  border: 1px solid rgba(250, 204, 21, 0.65);
-  background: #FACC15;
-  color: #09090B;
+  border: 1px solid rgba(78, 222, 163, 0.55);
+  background: var(--primary);
+  color: var(--on-primary);
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
@@ -1628,9 +1629,9 @@ textarea {
   min-height: 40px;
   padding: 0 12px;
   border-radius: 11px;
-  border: 1px solid #222632;
-  background: #181B23;
-  color: #dde3ed;
+  border: 1px solid var(--border-control);
+  background: var(--surface-high);
+  color: var(--on-surface);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -1639,8 +1640,8 @@ textarea {
 }
 
 .ai-btn-surface:hover:not(:disabled) {
-  background: #222733;
-  border-color: #343b4c;
+  background: var(--surface-highest);
+  border-color: var(--border-strong);
 }
 
 .ai-btn-surface:disabled {
@@ -1653,12 +1654,12 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 0 12px;
   border-radius: 10px;
-  border: 1px solid rgba(244, 63, 94, 0.55);
-  background: rgba(244, 63, 94, 0.16);
-  color: #fda4af;
+  border: 1px solid rgba(255, 180, 171, 0.55);
+  background: rgba(147, 0, 10, 0.45);
+  color: var(--error);
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
@@ -1671,18 +1672,18 @@ textarea {
   gap: 4px;
   padding: 4px;
   border-radius: 12px;
-  background: #07080B;
-  border: 1px solid #222632;
+  background: var(--surface-lowest);
+  border: 1px solid var(--border-control);
 }
 
 .ai-mode-btn {
   min-width: 0;
-  min-height: 38px;
+  min-height: 40px;
   padding: 0 10px;
   border-radius: 9px;
   border: 1px solid transparent;
   background: transparent;
-  color: #9ca3af;
+  color: var(--on-surface-variant);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -1692,9 +1693,9 @@ textarea {
 }
 
 .ai-mode-btn.active {
-  background: #181B23;
-  border-color: rgba(250, 204, 21, 0.42);
-  color: #FACC15;
+  background: var(--surface-high);
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .ai-chip-row {
@@ -1704,12 +1705,12 @@ textarea {
 }
 
 .ai-chip {
-  min-height: 34px;
-  padding: 5px 11px;
+  min-height: 36px;
+  padding: 6px 12px;
   border-radius: 9999px;
-  border: 1px solid #222632;
-  background: #181B23;
-  color: #e5e7eb;
+  border: 1px solid var(--border-control);
+  background: var(--surface-high);
+  color: var(--on-surface);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1717,8 +1718,8 @@ textarea {
 }
 
 .ai-chip:hover {
-  border-color: rgba(250, 204, 21, 0.45);
-  background: #1f2430;
+  border-color: var(--primary);
+  background: var(--surface-highest);
 }
 
 .ai-pill-group {
@@ -1730,12 +1731,12 @@ textarea {
 .ai-pill {
   flex: 1;
   min-width: 0;
-  min-height: 38px;
+  min-height: 40px;
   padding: 0 10px;
   border-radius: 10px;
-  border: 1px solid #222632;
-  background: #181B23;
-  color: #cbd5e1;
+  border: 1px solid var(--border-control);
+  background: var(--surface-high);
+  color: var(--on-surface);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -1743,15 +1744,15 @@ textarea {
 }
 
 .ai-pill.active {
-  border-color: #FACC15;
-  background: rgba(250, 204, 21, 0.14);
-  color: #FACC15;
+  border-color: var(--primary);
+  background: rgba(78, 222, 163, 0.16);
+  color: var(--primary);
 }
 
 .ai-status-loading {
   border-radius: 12px;
-  border: 1px solid rgba(250, 204, 21, 0.38);
-  background: linear-gradient(90deg, #101218 0%, #1a1f2b 50%, #101218 100%);
+  border: 1px solid rgba(78, 222, 163, 0.45);
+  background: linear-gradient(90deg, var(--surface-low) 0%, var(--surface-high) 50%, var(--surface-low) 100%);
   background-size: 200% 100%;
   animation: aiShimmer 1.6s linear infinite;
   padding: 12px;
@@ -1772,9 +1773,9 @@ textarea {
 
 .ai-error-box {
   border-radius: 12px;
-  border: 1px solid rgba(244, 63, 94, 0.48);
-  background: rgba(244, 63, 94, 0.12);
-  color: #fecdd3;
+  border: 1px solid rgba(255, 180, 171, 0.52);
+  background: rgba(147, 0, 10, 0.35);
+  color: var(--error);
   padding: 10px 12px;
   font-size: 12px;
   display: flex;
@@ -1790,9 +1791,9 @@ textarea {
   gap: 5px;
   padding: 3px 9px;
   border-radius: 9999px;
-  border: 1px solid rgba(16, 185, 129, 0.4);
-  background: rgba(16, 185, 129, 0.14);
-  color: #10B981;
+  border: 1px solid rgba(78, 222, 163, 0.45);
+  background: rgba(78, 222, 163, 0.14);
+  color: var(--primary);
   font-size: 11px;
   font-weight: 600;
 }
@@ -1803,9 +1804,9 @@ textarea {
   gap: 5px;
   padding: 3px 9px;
   border-radius: 9999px;
-  border: 1px solid rgba(250, 204, 21, 0.42);
-  background: rgba(250, 204, 21, 0.12);
-  color: #FACC15;
+  border: 1px solid rgba(76, 215, 246, 0.45);
+  background: rgba(76, 215, 246, 0.14);
+  color: var(--tertiary);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -1816,16 +1817,16 @@ textarea {
   height: 26px;
   flex-shrink: 0;
   border-radius: 9999px;
-  border: 1px solid #2b3140;
-  background: #181B23;
+  border: 1px solid var(--border-control);
+  background: var(--surface-high);
   position: relative;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .ai-toggle-switch[aria-checked='true'] {
-  background: #10B981;
-  border-color: #10B981;
+  background: var(--primary-container);
+  border-color: var(--primary);
 }
 
 .ai-toggle-thumb {
@@ -1835,7 +1836,7 @@ textarea {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: #f8fafc;
+  background: var(--on-surface);
   transition: transform 140ms ease;
 }
 
@@ -1848,35 +1849,35 @@ textarea {
   padding: 10px 12px;
   font-size: 12px;
   line-height: 1.45;
-  border: 1px solid #222632;
+  border: 1px solid var(--border-subtle);
   word-break: break-word;
   overflow-wrap: anywhere;
 }
 
 .ai-chat-bubble.user {
-  background: #181B23;
-  color: #f8fafc;
+  background: var(--surface-high);
+  color: var(--on-surface);
 }
 
 .ai-chat-bubble.assistant {
-  background: rgba(16, 185, 129, 0.10);
-  border-color: rgba(16, 185, 129, 0.35);
-  color: #d1fae5;
+  background: rgba(78, 222, 163, 0.10);
+  border-color: rgba(78, 222, 163, 0.35);
+  color: var(--on-surface);
 }
 
 .ai-chat-bubble.error {
-  background: rgba(244, 63, 94, 0.12);
-  border-color: rgba(244, 63, 94, 0.42);
-  color: #fecdd3;
+  background: rgba(147, 0, 10, 0.35);
+  border-color: rgba(255, 180, 171, 0.45);
+  color: var(--error);
 }
 
 .ai-stage-error-pill {
   margin: 6px 10px 0;
   padding: 8px 10px;
   border-radius: 12px;
-  border: 1px solid rgba(244, 63, 94, 0.52);
-  background: rgba(244, 63, 94, 0.14);
-  color: #fecdd3;
+  border: 1px solid rgba(255, 180, 171, 0.52);
+  background: rgba(147, 0, 10, 0.4);
+  color: var(--error);
   display: flex;
   align-items: center;
   justify-content: space-between;

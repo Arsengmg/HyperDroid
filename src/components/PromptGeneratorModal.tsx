@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
 import { generateUniversalAiPrompt } from '../engine/promptGenerator';
 import { copyTextSafe } from '../services/aiStudioService';
+import { useDialogA11y } from './useDialogA11y';
 
 export const PromptGeneratorModal: React.FC = () => {
   const open = useStudioStore((s) => s.promptModalOpen);
   const setOpen = useStudioStore((s) => s.setPromptModalOpen);
   const project = useStudioStore(selectActiveProject);
   const setStatusBanner = useStudioStore((s) => s.setStatusBanner);
+  const frameRef = useRef<HTMLDivElement | null>(null);
 
   const [includeVariablesSchema, setIncludeVariablesSchema] = useState(true);
   const [transparentAmvMode, setTransparentAmvMode] = useState(project.transparentOverlay);
@@ -18,14 +20,7 @@ export const PromptGeneratorModal: React.FC = () => {
     setTransparentAmvMode(project.transparentOverlay);
   }, [project.id, project.transparentOverlay]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, setOpen]);
+  useDialogA11y(open, frameRef, () => setOpen(false));
 
   if (!open) return null;
 
@@ -50,6 +45,7 @@ export const PromptGeneratorModal: React.FC = () => {
   return (
     <div className="modal-backdrop" role="presentation" onClick={() => setOpen(false)}>
       <div
+        ref={frameRef}
         className="modal-frame"
         role="dialog"
         aria-modal="true"

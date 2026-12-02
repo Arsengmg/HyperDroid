@@ -98,13 +98,14 @@ export const PresetsExportScreen: React.FC = () => {
     setPresetId(nextPreset);
     if (nextPreset === 'social-pro-60') {
       updateActiveProject({ fps: 60 }, { recordHistory: false });
-    } else if (nextPreset === 'social-pro' || nextPreset === 'quick-draft') {
+    } else if ((nextPreset === 'social-pro' || nextPreset === 'quick-draft') && project.fps === 60) {
       updateActiveProject({ fps: 30 }, { recordHistory: false });
     }
   }
 
   const bgVideo = project.mediaAliases.find((m) => m.kind === 'video-bg');
   const bgm = project.mediaAliases.find((m) => m.kind === 'audio-bgm');
+  const safeProjFps = Number.isFinite(project.fps) && project.fps >= 1 && project.fps <= 60 ? project.fps : 30;
 
   const config: RenderConfig = useMemo(() => {
     if (presetId === 'quick-draft') {
@@ -113,7 +114,7 @@ export const PresetsExportScreen: React.FC = () => {
         presetId,
         width: d.width,
         height: d.height,
-        fps: 30,
+        fps: safeProjFps === 60 ? 30 : safeProjFps,
         durationSec: project.durationSec,
         bitrateMbps: 6,
         codec: 'h264',
@@ -134,7 +135,7 @@ export const PresetsExportScreen: React.FC = () => {
         presetId,
         width: d.width,
         height: d.height,
-        fps: presetId === 'social-pro-60' ? 60 : 30,
+        fps: presetId === 'social-pro-60' ? 60 : safeProjFps === 60 ? 30 : safeProjFps,
         durationSec: project.durationSec,
         bitrateMbps: presetId === 'social-pro-60' ? 18 : 12,
         codec,
@@ -211,7 +212,9 @@ export const PresetsExportScreen: React.FC = () => {
         ? formatBytes(capabilities.availRamBytes)
         : 'Standar';
 
-  const warnOrBlockIssues = audit.issues.filter((i) => i.severity !== 'pass' && i.code !== 'ALIGN_16');
+  const warnOrBlockIssues = audit.issues
+    .filter((i) => i.severity !== 'pass' && i.code !== 'ALIGN_16')
+    .sort((a, b) => (a.severity === 'block' ? 0 : 1) - (b.severity === 'block' ? 0 : 1));
   const infoResolutionIssue = audit.issues.find((i) => i.code === 'ALIGN_16');
 
   async function handleStartNativeRender() {
@@ -310,7 +313,9 @@ export const PresetsExportScreen: React.FC = () => {
             onClick={() => selectPreset('quick-draft')}
           >
             <div>
-              <div style={{ fontSize: '14px', fontWeight: 700 }}>Cepat 720p 30 FPS</div>
+              <div style={{ fontSize: '14px', fontWeight: 700 }}>
+                Cepat 720p {safeProjFps === 60 ? 30 : safeProjFps} FPS
+              </div>
               <div className="tabular" style={{ fontSize: '11px', color: 'var(--on-surface-variant)', marginTop: '2px' }}>
                 {dims720.width}x{dims720.height} &bull; Ukuran ringan, cepat selesai
               </div>
@@ -325,7 +330,9 @@ export const PresetsExportScreen: React.FC = () => {
             onClick={() => selectPreset('social-pro')}
           >
             <div>
-              <div style={{ fontSize: '14px', fontWeight: 700 }}>Standar 1080p 30 FPS</div>
+              <div style={{ fontSize: '14px', fontWeight: 700 }}>
+                Standar 1080p {safeProjFps === 60 ? 30 : safeProjFps} FPS
+              </div>
               <div className="tabular" style={{ fontSize: '11px', color: 'var(--on-surface-variant)', marginTop: '2px' }}>
                 {dims1080.width}x{dims1080.height} &bull; Tajam untuk Reels &amp; TikTok
               </div>
@@ -464,7 +471,7 @@ export const PresetsExportScreen: React.FC = () => {
             )}
           </div>
           {warnOrBlockIssues.length > 0 && (
-            <div style={{ fontSize: '11px', color: 'var(--warn)' }}>
+            <div style={{ fontSize: '11px', color: warnOrBlockIssues[0].severity === 'block' ? 'var(--error)' : 'var(--warn)' }}>
               {warnOrBlockIssues[0].title}: {warnOrBlockIssues[0].detail}
             </div>
           )}

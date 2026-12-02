@@ -4,6 +4,7 @@ import { useAiStudioStore } from '../store/useAiStudioStore';
 import { discoverGeminiModels, GeminiApiError, maskApiKey } from '../services/geminiClient';
 import type { AiSkillCategory } from '../data/aiSkills';
 import { useAiViewportHeight } from './useAiViewportHeight';
+import { useDialogA11y } from './useDialogA11y';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -62,6 +63,9 @@ const AiSettingsSheetContent: React.FC = () => {
   const [skillInst, setSkillInst] = useState('');
 
   const checkAbortRef = useRef<AbortController | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogA11y(true, sheetRef, handleClose);
 
   useEffect(() => {
     setKeyInput(settings.apiKey);
@@ -162,6 +166,7 @@ const AiSettingsSheetContent: React.FC = () => {
   return (
     <div className="ai-modal-backdrop" role="presentation" onClick={handleClose}>
       <div
+        ref={sheetRef}
         className="ai-sheet"
         role="dialog"
         aria-modal="true"
@@ -170,14 +175,14 @@ const AiSettingsSheetContent: React.FC = () => {
       >
         <div className="ai-sheet-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ color: '#FACC15', display: 'inline-flex' }}>
+            <span style={{ color: 'var(--primary)', display: 'inline-flex' }}>
               <SparklesIcon size={18} />
             </span>
             <div>
-              <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>
+              <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--on-surface)' }}>
                 Pengaturan AI &amp; Skill
               </h2>
-              <div style={{ fontSize: '11px', color: '#9ca3af' }}>
+              <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)' }}>
                 {settings.mode === 'gemini' ? 'Mode Default: Gemini BYOK' : 'Mode Default: Tanpa Key'}
               </div>
             </div>
@@ -194,7 +199,7 @@ const AiSettingsSheetContent: React.FC = () => {
         </div>
 
         {/* 2 Clean Tabs */}
-        <div style={{ padding: '10px 16px 0', background: '#07080B' }}>
+        <div style={{ padding: '10px 16px 0', background: 'var(--surface-lowest)' }}>
           <div className="ai-mode-switch" role="tablist" aria-label="Kategori Pengaturan AI">
             <button
               type="button"
@@ -223,7 +228,7 @@ const AiSettingsSheetContent: React.FC = () => {
               {/* Mode Default */}
               <div className="ai-card">
                 <div className="row-between">
-                  <strong style={{ fontSize: '13px', color: '#f8fafc' }}>Mode AI Utama</strong>
+                  <strong style={{ fontSize: '13px', color: 'var(--on-surface)' }}>Mode AI Utama</strong>
                   <span className={settings.mode === 'gemini' ? 'ai-badge-yellow' : 'ai-badge-emerald'}>
                     {settings.mode === 'gemini' ? 'Gemini API' : 'Tanpa Key'}
                   </span>
@@ -244,7 +249,7 @@ const AiSettingsSheetContent: React.FC = () => {
                     Tanpa Key (Gratis)
                   </button>
                 </div>
-                <p style={{ margin: 0, fontSize: '11px', color: '#9ca3af' }}>
+                <p style={{ margin: 0, fontSize: '11px', color: 'var(--on-surface-variant)' }}>
                   Mode Tanpa Key bekerja 100% gratis bersama ChatGPT, Claude, atau Gemini Web lewat fitur salin-tempel 1 ketuk.
                 </p>
               </div>
@@ -252,11 +257,11 @@ const AiSettingsSheetContent: React.FC = () => {
               {/* API Key Input & Discovery */}
               <div className="ai-card">
                 <div className="row-between">
-                  <strong style={{ fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#f8fafc' }}>
+                  <strong style={{ fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--on-surface)' }}>
                     <KeyIcon size={15} />
                     <span>API Key Gemini</span>
                   </strong>
-                  <span className="tabular" style={{ fontSize: '11px', color: settings.apiKey ? '#10B981' : '#9ca3af' }}>
+                  <span className="tabular" style={{ fontSize: '11px', color: settings.apiKey ? 'var(--primary)' : 'var(--on-surface-variant)' }}>
                     {maskApiKey(settings.apiKey)}
                   </span>
                 </div>
@@ -283,6 +288,10 @@ const AiSettingsSheetContent: React.FC = () => {
                     {showKey ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
                   </button>
                 </div>
+
+                <p style={{ margin: 0, fontSize: '11px', color: 'var(--on-surface-variant)' }}>
+                  Di browser Web, API key hanya disimpan pada sesi tab aktif (sessionStorage) dan dihapus saat tab ditutup; jangan gunakan API key produksi di komputer umum.
+                </p>
 
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
@@ -324,7 +333,7 @@ const AiSettingsSheetContent: React.FC = () => {
               {/* Fallback Model Queue */}
               <div className="ai-card">
                 <div className="row-between">
-                  <strong style={{ fontSize: '13px', color: '#f8fafc' }}>Antrean Cadangan Model</strong>
+                  <strong style={{ fontSize: '13px', color: 'var(--on-surface)' }}>Antrean Cadangan Model</strong>
                   <button
                     type="button"
                     className="ai-btn-surface"
@@ -334,7 +343,7 @@ const AiSettingsSheetContent: React.FC = () => {
                     Reset Urutan
                   </button>
                 </div>
-                <p style={{ margin: 0, fontSize: '11px', color: '#9ca3af' }}>
+                <p style={{ margin: 0, fontSize: '11px', color: 'var(--on-surface-variant)' }}>
                   Jika model prioritas 1 terkena limit (429) atau sibuk (503), otomatis lanjut ke model berikutnya.
                 </p>
 
@@ -347,12 +356,12 @@ const AiSettingsSheetContent: React.FC = () => {
                           style={{
                             fontSize: '11px',
                             fontWeight: 700,
-                            color: idx === 0 ? '#FACC15' : '#9ca3af'
+                            color: idx === 0 ? 'var(--primary)' : 'var(--on-surface-variant)'
                           }}
                         >
                           #{idx + 1}
                         </span>
-                        <span className="mono" style={{ fontSize: '12px', color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <span className="mono" style={{ fontSize: '12px', color: 'var(--on-surface)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {modelId}
                         </span>
                       </div>
@@ -431,21 +440,21 @@ const AiSettingsSheetContent: React.FC = () => {
               {/* Daily Usage Stats */}
               <div className="ai-card">
                 <div className="row-between">
-                  <strong style={{ fontSize: '13px', color: '#f8fafc' }}>Statistik Harian Lokal</strong>
-                  <span className="tabular" style={{ fontSize: '11px', color: '#9ca3af' }}>
+                  <strong style={{ fontSize: '13px', color: 'var(--on-surface)' }}>Statistik Harian Lokal</strong>
+                  <span className="tabular" style={{ fontSize: '11px', color: 'var(--on-surface-variant)' }}>
                     {dailyUsage.dateKey}
                   </span>
                 </div>
                 <div className="kv-grid-2">
                   <div className="ai-surface-well">
                     <div className="field-label">Permintaan Hari Ini</div>
-                    <div className="tabular" style={{ fontSize: '16px', fontWeight: 700, color: '#FACC15', marginTop: '3px' }}>
+                    <div className="tabular" style={{ fontSize: '16px', fontWeight: 700, color: 'var(--primary)', marginTop: '3px' }}>
                       {dailyUsage.requestCount}
                     </div>
                   </div>
                   <div className="ai-surface-well">
                     <div className="field-label">Total Token Terpakai</div>
-                    <div className="tabular" style={{ fontSize: '16px', fontWeight: 700, color: '#10B981', marginTop: '3px' }}>
+                    <div className="tabular" style={{ fontSize: '16px', fontWeight: 700, color: 'var(--tertiary)', marginTop: '3px' }}>
                       {dailyUsage.totalTokens.toLocaleString()}
                     </div>
                   </div>
@@ -456,8 +465,8 @@ const AiSettingsSheetContent: React.FC = () => {
             <>
               <div className="row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
                 <div style={{ minWidth: 0 }}>
-                  <strong style={{ fontSize: '13px', color: '#f8fafc' }}>Daftar Skill Modular</strong>
-                  <div style={{ fontSize: '11px', color: '#9ca3af' }}>
+                  <strong style={{ fontSize: '13px', color: 'var(--on-surface)' }}>Daftar Skill Modular</strong>
+                  <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)' }}>
                     Aktifkan gaya visual &amp; aturan performa untuk kedua mode AI
                   </div>
                 </div>
@@ -486,8 +495,8 @@ const AiSettingsSheetContent: React.FC = () => {
               </div>
 
               {customFormOpen && (
-                <div className="ai-card" style={{ borderColor: 'rgba(250, 204, 21, 0.45)' }}>
-                  <strong style={{ fontSize: '13px', color: '#FACC15' }}>
+                <div className="ai-card" style={{ borderColor: 'rgba(78, 222, 163, 0.45)' }}>
+                  <strong style={{ fontSize: '13px', color: 'var(--primary)' }}>
                     {editingSkillId ? 'Edit Skill Kustom' : 'Skill Kustom Baru'}
                   </strong>
                   <div className="ai-grid-2">
@@ -566,10 +575,10 @@ const AiSettingsSheetContent: React.FC = () => {
                     <div className="row-between">
                       <div style={{ minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <strong style={{ fontSize: '13px', color: '#f8fafc' }}>{skill.name}</strong>
+                          <strong style={{ fontSize: '13px', color: 'var(--on-surface)' }}>{skill.name}</strong>
                           <span className="badge">{skill.category}</span>
                         </div>
-                        <div style={{ fontSize: '11px', color: '#9ca3af', marginTop: '2px' }}>
+                        <div style={{ fontSize: '11px', color: 'var(--on-surface-variant)', marginTop: '2px' }}>
                           {skill.description}
                         </div>
                       </div>

@@ -1,23 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
 import { parseVariablesSchema } from '../engine/aiCodeNormalizer';
 import { getActiveSourceHtml, parseCompositionClips } from '../engine/hyperframesContract';
 import { formatSmpteTimecode, timeSecToFrame } from '../engine/hyperSandbox';
 import { REGISTRY_BLOCKS } from '../engine/blocksRegistry';
-import { SHADER_TRANSITION_CATALOG } from '../engine/shaderTransitions';
 import { NEUTRAL_COLOR_GRADE, type CanvasZoom, type ColorGradeSettings } from '../types/project';
 import { CloseIcon, PlusIcon, RefreshIcon, ScissorsIcon, TrashIcon } from './Icons';
+import { useDialogA11y } from './useDialogA11y';
 
 type SheetTab = 'element' | 'layers' | 'grade';
 
 const ZOOM_OPTIONS: CanvasZoom[] = ['fit', 0.5, 1];
-
-const BEZIER_CURVES: Array<{ id: string; label: string; css: string; p1x: number; p1y: number; p2x: number; p2y: number }> = [
-  { id: 'easeInOutCubic', label: 'Halus (Cubic)', css: 'cubic-bezier(0.42, 0.0, 0.58, 1.0)', p1x: 0.42, p1y: 0.0, p2x: 0.58, p2y: 1.0 },
-  { id: 'power2.out', label: 'Cepat Masuk', css: 'cubic-bezier(0.16, 1.0, 0.30, 1.0)', p1x: 0.16, p1y: 1.0, p2x: 0.30, p2y: 1.0 },
-  { id: 'linear', label: 'Konstan', css: 'cubic-bezier(0.25, 0.25, 0.75, 0.75)', p1x: 0.25, p1y: 0.25, p2x: 0.75, p2y: 0.75 },
-  { id: 'back.out', label: 'Memantul', css: 'cubic-bezier(0.34, 1.45, 0.64, 1.0)', p1x: 0.34, p1y: 1.45, p2x: 0.64, p2y: 1.0 }
-];
 
 const GRADE_PRESETS: Array<{ name: string; values: Omit<ColorGradeSettings, 'presetName'> }> = [
   { name: 'Neutral', values: { exposure: 0, contrast: 1, saturation: 1, temperature: 0, vignette: 0 } },
@@ -61,12 +54,40 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
   const setLintModalOpen = useStudioStore((s) => s.setLintModalOpen);
 
   const [tab, setTab] = useState<SheetTab>(initialTab);
-  const [bezierId, setBezierId] = useState<string>('easeInOutCubic');
   const [blockQuery, setBlockQuery] = useState('');
+  const [elDraft, setElDraft] = useState<{
+    id: string;
+    textContent: string;
+    color: string;
+    opacity: number;
+    tx: number;
+    ty: number;
+    scale: number;
+    rotateDeg: number;
+  } | null>(null);
+  const dirtyPatchRef = useRef<Record<string, unknown>>({});
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    dirtyPatchRef.current = {};
+    if (!selectedElement) {
+      setElDraft(null);
+    } else {
+      setElDraft({
+        id: selectedElement.id,
+        textContent: selectedElement.textContent,
+        color: selectedElement.color,
+        opacity: selectedElement.opacity,
+        tx: Math.round(selectedElement.tx),
+        ty: Math.round(selectedElement.ty),
+        scale: selectedElement.scale,
+        rotateDeg: Math.round(selectedElement.rotateDeg)
+      });
+    }
+  }, [selectedElement]);
 
   const clips = useMemo(
     () => parseCompositionClips(getActiveSourceHtml(project), project.durationSec, project.fps).clips,
@@ -74,7 +95,6 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
   );
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
   const variables = useMemo(() => parseVariablesSchema(project.variablesJson), [project.variablesJson]);
-  const curve = BEZIER_CURVES.find((b) => b.id === bezierId) ?? BEZIER_CURVES[0];
 
   const filteredBlocks = useMemo(() => {
     const q = blockQuery.trim().toLowerCase();
@@ -97,7 +117,7 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
     }
   }
 
-  function handleLiveElementEdit(
+  function previewElementPatch(
     patch: Partial<{
       textContent: string;
       color: string;
@@ -108,26 +128,31 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
       scale: number;
       rotateDeg: number;
     }>,
-    commitHtml: boolean
+    commitNow = false
   ) {
     if (!selectedElement) return;
+    setElDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    dirtyPatchRef.current = { ...dirtyPatchRef.current, ...patch };
     (window as unknown as { __hyperPatchElementLive?: (id: string, p: Record<string, unknown>) => void }).__hyperPatchElementLive?.(
       selectedElement.id,
       patch
     );
-    if (commitHtml) {
-      commitElementProps(selectedElement.id, patch);
+    if (commitNow) {
+      const toCommit = dirtyPatchRef.current;
+      dirtyPatchRef.current = {};
+      if (Object.keys(toCommit).length > 0) {
+        commitElementProps(selectedElement.id, toCommit, { recordHistory: true, reload: false });
+      }
     }
   }
 
-  const sx = 18;
-  const sy = 76;
-  const ex = 222;
-  const ey = 16;
-  const c1x = sx + curve.p1x * (ex - sx);
-  const c1y = sy - curve.p1y * (sy - ey);
-  const c2x = sx + curve.p2x * (ex - sx);
-  const c2y = sy - curve.p2y * (sy - ey);
+  function flushElementPatch() {
+    if (!selectedElement) return;
+    const toCommit = dirtyPatchRef.current;
+    if (Object.keys(toCommit).length === 0) return;
+    dirtyPatchRef.current = {};
+    commitElementProps(selectedElement.id, toCommit, { recordHistory: true, reload: false });
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -224,21 +249,27 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                   <strong style={{ fontSize: '12px' }}>Elemen di Kanvas</strong>
                   {selectedElement && <span className="badge cyan">#{selectedElement.id}</span>}
                 </div>
-                {!selectedElement ? (
+                {!selectedElement || !elDraft ? (
                   <p style={{ margin: 0, fontSize: '12px', color: 'var(--on-surface-variant)' }}>
                     Ketuk langsung teks atau objek di layar preview untuk mengganti isi, warna, posisi, dan ukuran.
                   </p>
                 ) : (
                   <>
-                    {selectedElement.textContent !== '' && (
+                    {selectedElement.isTextEditable !== false && (
                       <div className="field-group">
                         <label htmlFor="el-text-input" className="field-label">Isi Teks</label>
                         <input
                           id="el-text-input"
                           type="text"
                           className="input"
-                          value={selectedElement.textContent}
-                          onChange={(e) => handleLiveElementEdit({ textContent: e.target.value }, true)}
+                          value={elDraft.textContent}
+                          onChange={(e) => previewElementPatch({ textContent: e.target.value })}
+                          onBlur={flushElementPatch}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              flushElementPatch();
+                            }
+                          }}
                         />
                       </div>
                     )}
@@ -250,8 +281,9 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                           type="color"
                           className="input"
                           style={{ padding: '4px' }}
-                          value={selectedElement.color}
-                          onChange={(e) => handleLiveElementEdit({ color: e.target.value }, true)}
+                          value={elDraft.color}
+                          onChange={(e) => previewElementPatch({ color: e.target.value })}
+                          onBlur={flushElementPatch}
                         />
                       </div>
                       <div className="field-group">
@@ -263,8 +295,9 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                           min={0}
                           max={1}
                           step={0.05}
-                          value={selectedElement.opacity}
-                          onChange={(e) => handleLiveElementEdit({ opacity: Number(e.target.value) }, true)}
+                          value={elDraft.opacity}
+                          onChange={(e) => previewElementPatch({ opacity: Number(e.target.value) })}
+                          onBlur={flushElementPatch}
                         />
                       </div>
                       <div className="field-group">
@@ -274,8 +307,9 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                           type="number"
                           className="input tabular"
                           step={4}
-                          value={Math.round(selectedElement.tx)}
-                          onChange={(e) => handleLiveElementEdit({ tx: Number(e.target.value), ty: selectedElement.ty }, true)}
+                          value={elDraft.tx}
+                          onChange={(e) => previewElementPatch({ tx: Number(e.target.value) })}
+                          onBlur={flushElementPatch}
                         />
                       </div>
                       <div className="field-group">
@@ -285,8 +319,9 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                           type="number"
                           className="input tabular"
                           step={4}
-                          value={Math.round(selectedElement.ty)}
-                          onChange={(e) => handleLiveElementEdit({ tx: selectedElement.tx, ty: Number(e.target.value) }, true)}
+                          value={elDraft.ty}
+                          onChange={(e) => previewElementPatch({ ty: Number(e.target.value) })}
+                          onBlur={flushElementPatch}
                         />
                       </div>
                       <div className="field-group">
@@ -298,8 +333,9 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                           min={0.1}
                           max={4}
                           step={0.05}
-                          value={selectedElement.scale}
-                          onChange={(e) => handleLiveElementEdit({ scale: Number(e.target.value) }, true)}
+                          value={elDraft.scale}
+                          onChange={(e) => previewElementPatch({ scale: Number(e.target.value) })}
+                          onBlur={flushElementPatch}
                         />
                       </div>
                       <div className="field-group">
@@ -311,8 +347,9 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                           min={-360}
                           max={360}
                           step={5}
-                          value={Math.round(selectedElement.rotateDeg)}
-                          onChange={(e) => handleLiveElementEdit({ rotateDeg: Number(e.target.value) }, true)}
+                          value={elDraft.rotateDeg}
+                          onChange={(e) => previewElementPatch({ rotateDeg: Number(e.target.value) })}
+                          onBlur={flushElementPatch}
                         />
                       </div>
                     </div>
@@ -376,42 +413,6 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                   ))
                 )}
               </section>
-
-              <details className="tech-disclosure">
-                <summary>Kurva Gerakan (Detail Teknis)</summary>
-                <div className="tech-disclosure-body">
-                  <div className="card-well" style={{ padding: '6px' }}>
-                    <svg viewBox="0 0 240 92" style={{ width: '100%', height: '84px', display: 'block' }} aria-hidden="true">
-                      <line x1={sx} y1={sy} x2={c1x} y2={c1y} stroke="#4cd7f6" strokeWidth="1.4" />
-                      <line x1={ex} y1={ey} x2={c2x} y2={c2y} stroke="#4cd7f6" strokeWidth="1.4" />
-                      <path
-                        d={`M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${ex} ${ey}`}
-                        fill="none"
-                        stroke="#4edea3"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                      />
-                      <circle cx={sx} cy={sy} r="3.5" fill="#4edea3" />
-                      <circle cx={ex} cy={ey} r="3.5" fill="#4edea3" />
-                      <circle cx={c1x} cy={c1y} r="3.2" fill="#4cd7f6" />
-                      <circle cx={c2x} cy={c2y} r="3.2" fill="#4cd7f6" />
-                    </svg>
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    {BEZIER_CURVES.map((b) => (
-                      <button
-                        key={b.id}
-                        type="button"
-                        className={`btn ${bezierId === b.id ? 'btn-active' : ''}`}
-                        style={{ minHeight: '34px', padding: '0 8px', fontSize: '11px' }}
-                        onClick={() => setBezierId(b.id)}
-                      >
-                        {b.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </details>
             </>
           )}
 
@@ -489,17 +490,6 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                   </div>
                 ))}
               </section>
-
-              <details className="tech-disclosure">
-                <summary>Transisi Shader Offline</summary>
-                <div className="tech-disclosure-body">
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {SHADER_TRANSITION_CATALOG.map((sh) => (
-                      <span key={sh.id} className="badge">{sh.id}</span>
-                    ))}
-                  </div>
-                </div>
-              </details>
             </>
           )}
 
@@ -589,24 +579,24 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
                   </button>
                 </div>
 
-                <div className="row-between">
-                  <div style={{ display: 'flex', gap: '6px' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '6px' }}>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     <button
                       type="button"
                       className="btn tabular"
                       onClick={() => setTimelineZoomPxPerSec(pxPerSec - 16)}
                     >
-                      Zoom Timeline -
+                      Zoom -
                     </button>
                     <button
                       type="button"
                       className="btn tabular"
                       onClick={() => setTimelineZoomPxPerSec(pxPerSec + 16)}
                     >
-                      Zoom Timeline +
+                      Zoom +
                     </button>
                   </div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     <button type="button" className="btn" onClick={reloadPreview}>
                       <RefreshIcon size={14} />
                       <span>Muat Ulang</span>
@@ -744,19 +734,12 @@ export const InspectorBody: React.FC<{ initialTab?: SheetTab }> = ({ initialTab 
 
 export const InspectorSheet: React.FC = () => {
   const open = useStudioStore((s) => s.inspectorSheetOpen);
-  const activeScreen = useStudioStore((s) => s.activeScreen);
   const setOpen = useStudioStore((s) => s.setInspectorSheetOpen);
   const project = useStudioStore(selectActiveProject);
   const currentTimeSec = useStudioStore((s) => s.currentTimeSec);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, setOpen]);
+  useDialogA11y(open, sheetRef, () => setOpen(false));
 
   if (!open) return null;
 
@@ -765,6 +748,7 @@ export const InspectorSheet: React.FC = () => {
   return (
     <div className="sheet-backdrop" role="presentation" onClick={() => setOpen(false)}>
       <div
+        ref={sheetRef}
         className="inspector-sheet"
         role="dialog"
         aria-modal="true"
@@ -792,7 +776,7 @@ export const InspectorSheet: React.FC = () => {
           </button>
         </div>
 
-        <InspectorBody initialTab={activeScreen === 'layers' ? 'layers' : 'element'} />
+        <InspectorBody initialTab="element" />
       </div>
     </div>
   );

@@ -259,31 +259,38 @@ export const CanvasStage: React.FC = () => {
     setExpandedStage((v) => !v);
   }
 
-  const scaleMultiplier = canvasZoom === 'fit' ? 1 : canvasZoom;
-  const aspectBoxStyle: React.CSSProperties = (() => {
-    if (canvasZoom !== 'fit') {
-      const baseH = project.aspectRatio === '9:16' ? 460 : project.aspectRatio === '1:1' ? 380 : 300;
-      const ratioNum =
-        project.aspectRatio === '9:16'
-          ? 9 / 16
-          : project.aspectRatio === '1:1'
-            ? 1
-            : project.aspectRatio === '21:9'
-              ? 21 / 9
-              : 16 / 9;
-      return {
-        height: `${Math.round(baseH * scaleMultiplier)}px`,
-        width: `${Math.round(baseH * ratioNum * scaleMultiplier)}px`
-      };
-    }
-    return project.aspectRatio === '9:16'
-      ? { aspectRatio: '9 / 16', height: '100%', maxHeight: expandedStage ? '76dvh' : '100%', maxWidth: '100%' }
+  const cssRatio = project.aspectRatio.replace(':', ' / ');
+  const ratioNum =
+    project.aspectRatio === '9:16'
+      ? 9 / 16
       : project.aspectRatio === '1:1'
-        ? { aspectRatio: '1 / 1', height: '100%', maxHeight: expandedStage ? '68dvh' : '100%', maxWidth: '100%' }
+        ? 1
         : project.aspectRatio === '21:9'
-          ? { aspectRatio: '21 / 9', width: '100%', maxWidth: '620px' }
-          : { aspectRatio: '16 / 9', width: '100%', maxWidth: '580px' };
-  })();
+          ? 21 / 9
+          : 16 / 9;
+  const aspectBoxStyle: React.CSSProperties =
+    canvasZoom === 'fit'
+      ? {
+          aspectRatio: cssRatio,
+          width: ratioNum >= 1 ? '100%' : 'auto',
+          height: ratioNum >= 1 ? 'auto' : '100%',
+          maxWidth:
+            project.aspectRatio === '21:9'
+              ? 'min(100%, 620px)'
+              : project.aspectRatio === '16:9'
+                ? 'min(100%, 580px)'
+                : '100%',
+          maxHeight: expandedStage
+            ? project.aspectRatio === '9:16'
+              ? '76dvh'
+              : '68dvh'
+            : '100%'
+        }
+      : {
+          aspectRatio: cssRatio,
+          width: `min(100%, ${Math.round((project.aspectRatio === '9:16' ? 460 : project.aspectRatio === '1:1' ? 380 : 300) * ratioNum * canvasZoom)}px)`,
+          maxHeight: '100%'
+        };
 
   async function handleSnapshotPng() {
     if (capturingPng) return;
@@ -420,7 +427,7 @@ export const CanvasStage: React.FC = () => {
               <button
                 type="button"
                 className="canvas-selection-tag"
-                style={{ border: 'none', pointerEvents: 'auto', cursor: 'pointer' }}
+                style={{ border: 'none', pointerEvents: 'auto', cursor: 'pointer', minHeight: '24px', padding: '0 8px' }}
                 onClick={() => setInspectorSheetOpen(true)}
               >
                 #{selectedElement.id} &bull; Edit
@@ -431,12 +438,12 @@ export const CanvasStage: React.FC = () => {
       </div>
 
       {/* Satu Baris Kontrol Ringkas (Rasio, FPS, Edit & Pengaturan, Fullscreen) */}
-      <div className="stage-hud-bar no-scrollbar">
+      <div className="stage-hud-bar">
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
           <select
             aria-label="Rasio Layar"
             className="select tabular"
-            style={{ width: '74px', minHeight: '40px', padding: '2px 6px', fontSize: '12px' }}
+            style={{ width: '68px', minHeight: '40px', padding: '2px 4px', fontSize: '12px' }}
             value={project.aspectRatio}
             onChange={(e) => setAspectRatio(e.target.value as AspectRatioId)}
           >
@@ -450,7 +457,7 @@ export const CanvasStage: React.FC = () => {
           <select
             aria-label="Kecepatan Frame (FPS)"
             className="select tabular"
-            style={{ width: '86px', minHeight: '40px', padding: '2px 6px', fontSize: '12px' }}
+            style={{ width: '80px', minHeight: '40px', padding: '2px 4px', fontSize: '12px' }}
             value={project.fps}
             onChange={(e) => updateActiveProject({ fps: Number(e.target.value) })}
           >
@@ -491,7 +498,7 @@ export const CanvasStage: React.FC = () => {
             aria-label="Edit elemen, layer, warna, dan pengaturan kanvas"
           >
             <SlidersIcon size={15} />
-            <span>Edit &amp; Layer</span>
+            <span>Edit</span>
           </button>
 
           <button

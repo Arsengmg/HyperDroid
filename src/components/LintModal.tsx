@@ -1,21 +1,16 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
 import { lintHyperframesProject } from '../engine/hyperframesLinter';
+import { useDialogA11y } from './useDialogA11y';
 
 export const LintModal: React.FC = () => {
   const open = useStudioStore((s) => s.lintModalOpen);
   const setOpen = useStudioStore((s) => s.setLintModalOpen);
   const project = useStudioStore(selectActiveProject);
   const applyAutoFixContract = useStudioStore((s) => s.applyAutoFixContract);
+  const frameRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false);
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, setOpen]);
+  useDialogA11y(open, frameRef, () => setOpen(false));
 
   const findings = useMemo(() => lintHyperframesProject(project), [project]);
   if (!open) return null;
@@ -25,6 +20,7 @@ export const LintModal: React.FC = () => {
   return (
     <div className="modal-backdrop" role="presentation" onClick={() => setOpen(false)}>
       <div
+        ref={frameRef}
         className="modal-frame"
         role="dialog"
         aria-modal="true"

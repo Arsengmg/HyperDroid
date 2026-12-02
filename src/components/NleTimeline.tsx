@@ -3,7 +3,7 @@ import { selectActiveProject, useStudioStore } from '../store/useStudioStore';
 import { formatSmpteTimecode } from '../engine/hyperSandbox';
 import { getActiveSourceHtml, parseCompositionClips } from '../engine/hyperframesContract';
 import { computeAudioWaveformPeaks } from '../engine/audioWaveform';
-import { registerPreviewAudioElement, resumePreviewAudioContext } from '../engine/audioMeterBridge';
+import { resumePreviewAudioContext } from '../engine/audioMeterBridge';
 import {
   FlagIcon,
   PauseIcon,
@@ -20,8 +20,6 @@ export const NleTimeline: React.FC = () => {
   const pxPerSec = useStudioStore((s) => s.timelineZoomPxPerSec);
   const selectedClipId = useStudioStore((s) => s.selectedClipId);
   const snapToGrid = useStudioStore((s) => s.snapToGrid);
-  const masterGainDb = useStudioStore((s) => s.masterGainDb);
-  const masterMuted = useStudioStore((s) => s.masterMuted);
 
   const setCurrentTimeSec = useStudioStore((s) => s.setCurrentTimeSec);
   const stepFrame = useStudioStore((s) => s.stepFrame);
@@ -33,7 +31,6 @@ export const NleTimeline: React.FC = () => {
   const removeBeatMarker = useStudioStore((s) => s.removeBeatMarker);
   const setInspectorSheetOpen = useStudioStore((s) => s.setInspectorSheetOpen);
 
-  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const [waveforms, setWaveforms] = useState<Record<string, number[]>>({});
   const requestedWaveformsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -45,7 +42,6 @@ export const NleTimeline: React.FC = () => {
     };
   }, []);
 
-  const bgmAlias = project.mediaAliases.find((m) => m.kind === 'audio-bgm');
   const audioAliases = useMemo(
     () => project.mediaAliases.filter((m) => m.kind === 'audio-bgm' || m.kind === 'audio-sfx'),
     [project.mediaAliases]
@@ -54,13 +50,6 @@ export const NleTimeline: React.FC = () => {
     () => project.mediaAliases.filter((m) => m.kind === 'video-bg'),
     [project.mediaAliases]
   );
-
-  useEffect(() => {
-    registerPreviewAudioElement(bgmAudioRef.current);
-    return () => {
-      registerPreviewAudioElement(null);
-    };
-  }, [bgmAlias?.uri]);
 
   useEffect(() => {
     for (const audio of audioAliases) {
@@ -83,56 +72,6 @@ export const NleTimeline: React.FC = () => {
         });
     }
   }, [audioAliases]);
-
-  // Playback RAF clock
-  useEffect(() => {
-    if (!isPlaying) return;
-    resumePreviewAudioContext();
-    let rafId = 0;
-    let lastPerf = performance.now();
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.1, Math.max(0, (now - lastPerf) / 1000));
-      lastPerf = now;
-      const state = useStudioStore.getState();
-      const active = selectActiveProject(state);
-      const next = state.currentTimeSec + dt;
-      if (next >= active.durationSec) {
-        state.setCurrentTimeSec(0);
-      } else {
-        state.setCurrentTimeSec(next);
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying]);
-
-  // Sync preview BGM audio with master mixer & solo/mute flags
-  const hasAnySolo = audioAliases.some((a) => Boolean(a.solo));
-  useEffect(() => {
-    const audio = bgmAudioRef.current;
-    if (!audio || !bgmAlias?.uri) return;
-    const isAudible = !masterMuted && !bgmAlias.muted && (!hasAnySolo || Boolean(bgmAlias.solo));
-    const gainScalar = Math.pow(10, masterGainDb / 20);
-    audio.muted = !isAudible;
-    audio.volume = Math.min(1, Math.max(0, (bgmAlias.volume ?? 1) * gainScalar));
-
-    if (isPlaying) {
-      if (Math.abs(audio.currentTime - currentTimeSec) > 0.15) audio.currentTime = currentTimeSec;
-      if (audio.paused) void audio.play().catch((err) => { console.warn('[HyperDroid Audio Preview] play() deferred:', err); });
-    } else {
-      if (!audio.paused) audio.pause();
-      if (Math.abs(audio.currentTime - currentTimeSec) > 0.05) {
-        try {
-          audio.currentTime = currentTimeSec;
-        } catch (err) {
-          console.warn('[HyperDroid Audio Preview] seek deferred while metadata loads:', err);
-        }
-      }
-    }
-  }, [isPlaying, currentTimeSec, bgmAlias?.uri, bgmAlias?.volume, bgmAlias?.muted, bgmAlias?.solo, masterGainDb, masterMuted, hasAnySolo]);
 
   const parsedComp = useMemo(
     () => parseCompositionClips(getActiveSourceHtml(project), project.durationSec, project.fps),
@@ -205,6 +144,28 @@ export const NleTimeline: React.FC = () => {
     el.addEventListener('pointercancel', onUp);
   }
 
+  function handleRulerKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const safeFps = Number.isFinite(project.fps) && project.fps > 0 ? project.fps : 30;
+    const step = e.shiftKey ? 1 : 1 / safeFps;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setPlaying(false);
+      setCurrentTimeSec(Math.max(0, currentTimeSec - step));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setPlaying(false);
+      setCurrentTimeSec(Math.min(project.durationSec, currentTimeSec + step));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setPlaying(false);
+      setCurrentTimeSec(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setPlaying(false);
+      setCurrentTimeSec(project.durationSec);
+    }
+  }
+
   function startClipDrag(
     ev: React.PointerEvent<HTMLDivElement>,
     clip: { id: string; startSec: number; durationSec: number; trackIndex: number },
@@ -214,30 +175,39 @@ export const NleTimeline: React.FC = () => {
     setSelectedClipId(clip.id);
     (window as unknown as { __hyperSelectElementId?: (id: string | null) => void }).__hyperSelectElementId?.(clip.id);
 
+    const safePxPerSec = Math.max(1, pxPerSec);
     const startX = ev.clientX;
     const origStart = clip.startSec;
     const origDur = clip.durationSec;
+    let latestStart = origStart;
+    let latestDur = origDur;
+    let moved = false;
 
     const onMove = (moveEv: PointerEvent) => {
-      const dxSec = (moveEv.clientX - startX) / pxPerSec;
+      const dxSec = (moveEv.clientX - startX) / safePxPerSec;
+      if (Math.abs(moveEv.clientX - startX) >= 2) moved = true;
       if (mode === 'move') {
         const nextStart = Math.max(0, Math.min(project.durationSec - 0.2, origStart + dxSec));
-        updateClipTiming(clip.id, Math.round(quantizeSec(nextStart) * 100) / 100, origDur, clip.trackIndex);
+        latestStart = Math.round(quantizeSec(nextStart) * 100) / 100;
+        latestDur = origDur;
       } else if (mode === 'trim-left') {
         const clampedDelta = Math.max(-origStart, Math.min(origDur - 0.2, dxSec));
-        const nextStart = origStart + clampedDelta;
-        const nextDur = origDur - clampedDelta;
-        updateClipTiming(clip.id, Math.round(nextStart * 20) / 20, Math.round(nextDur * 20) / 20, clip.trackIndex);
+        latestStart = Math.round((origStart + clampedDelta) * 20) / 20;
+        latestDur = Math.round((origDur - clampedDelta) * 20) / 20;
       } else {
-        const nextDur = Math.max(0.2, origDur + dxSec);
-        updateClipTiming(clip.id, origStart, Math.round(nextDur * 20) / 20, clip.trackIndex);
+        latestStart = origStart;
+        latestDur = Math.round(Math.max(0.2, origDur + dxSec) * 20) / 20;
       }
+      updateClipTiming(clip.id, latestStart, latestDur, clip.trackIndex, { recordHistory: false, reload: false });
     };
 
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (moved) {
+        updateClipTiming(clip.id, latestStart, latestDur, clip.trackIndex, { recordHistory: true, reload: true });
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -247,7 +217,6 @@ export const NleTimeline: React.FC = () => {
 
   return (
     <section className="timeline-dock" aria-label="Timeline Video">
-      {bgmAlias && <audio ref={bgmAudioRef} src={bgmAlias.uri} preload="metadata" className="sr-only" />}
 
       {/* Transport & Timecode 1 Baris Rapi */}
       <div className="nle-transport">
@@ -325,6 +294,7 @@ export const NleTimeline: React.FC = () => {
               className="nle-ruler"
               style={{ width: `${timelineWidthPx}px` }}
               onPointerDown={handleRulerPointerDown}
+              onKeyDown={handleRulerKeyDown}
               role="slider"
               aria-label="Geser waktu timeline"
               aria-valuemin={0}
@@ -350,18 +320,19 @@ export const NleTimeline: React.FC = () => {
                       setCurrentTimeSec(bm.timeSec);
                     }
                   }}
-                  title={`${bm.label} (${bm.timeSec.toFixed(2)}s).`}
+                  title={`${bm.label} (${bm.timeSec.toFixed(2)}s) — Shift+klik untuk hapus`}
                   style={{
                     position: 'absolute',
                     left: `${bm.timeSec * pxPerSec}px`,
-                    top: '2px',
-                    height: '20px',
-                    padding: '0 4px',
+                    top: '1px',
+                    minHeight: '24px',
+                    minWidth: '24px',
+                    padding: '0 6px',
                     borderRadius: '4px',
                     border: '1px solid var(--warn)',
                     background: 'var(--surface-high)',
                     color: 'var(--warn)',
-                    fontSize: '9px',
+                    fontSize: '10px',
                     fontFamily: 'var(--font-mono)'
                   }}
                 >
@@ -393,7 +364,24 @@ export const NleTimeline: React.FC = () => {
                         key={clip.id}
                         className={`nle-clip kind-${clip.trackKind} ${isSelected ? 'selected' : ''}`}
                         style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`Klip ${clip.label}, mulai ${clip.startSec.toFixed(1)}s, durasi ${clip.durationSec.toFixed(1)}s`}
                         onPointerDown={(ev) => startClipDrag(ev, clip, 'move')}
+                        onKeyDown={(e) => {
+                          const step = e.shiftKey ? 0.5 : 0.1;
+                          if (e.key === 'ArrowLeft') {
+                            e.preventDefault();
+                            updateClipTiming(clip.id, Math.max(0, Math.round((clip.startSec - step) * 100) / 100), clip.durationSec, clip.trackIndex);
+                          } else if (e.key === 'ArrowRight') {
+                            e.preventDefault();
+                            updateClipTiming(clip.id, Math.min(project.durationSec - 0.2, Math.round((clip.startSec + step) * 100) / 100), clip.durationSec, clip.trackIndex);
+                          } else if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedClipId(clip.id);
+                            setInspectorSheetOpen(true);
+                          }
+                        }}
                         onDoubleClick={() => setInspectorSheetOpen(true)}
                       >
                         <div

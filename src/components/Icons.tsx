@@ -21,14 +21,6 @@ export const TimelineIcon: React.FC<IconProps> = ({ size = 18 }) => (
   </svg>
 );
 
-export const LayersIcon: React.FC<IconProps> = ({ size = 18 }) => (
-  <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
-    <path d="M10 3L17.5 7L10 11L2.5 7L10 3Z" />
-    <path d="M2.5 10.5L10 14.5L17.5 10.5" />
-    <path d="M2.5 14L10 18L17.5 14" />
-  </svg>
-);
-
 export const CodeIcon: React.FC<IconProps> = ({ size = 18 }) => (
   <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M7 6L3 10L7 14" />
@@ -56,15 +48,6 @@ export const ExportIcon: React.FC<IconProps> = ({ size = 16 }) => (
     <path d="M10 3V12.5" />
     <path d="M6.5 6.5L10 3L13.5 6.5" />
     <path d="M4 13.5V15.5C4 16.3 4.7 17 5.5 17H14.5C15.3 17 16 16.3 16 15.5V13.5" />
-  </svg>
-);
-
-export const HubIcon: React.FC<IconProps> = ({ size = 17 }) => (
-  <svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="3" y="3" width="6" height="6" rx="1.5" />
-    <rect x="11" y="3" width="6" height="6" rx="1.5" />
-    <rect x="3" y="11" width="6" height="6" rx="1.5" />
-    <rect x="11" y="11" width="6" height="6" rx="1.5" />
   </svg>
 );
 
@@ -154,27 +137,6 @@ export const FlagIcon: React.FC<IconProps> = ({ size = 15 }) => (
   </svg>
 );
 
-export const MagnetIcon: React.FC<IconProps> = ({ size = 15 }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M4.5 3V8.5C4.5 10.7 6.1 12.5 8 12.5C9.9 12.5 11.5 10.7 11.5 8.5V3" />
-    <path d="M4.5 5.5H2.5M11.5 5.5H13.5" />
-  </svg>
-);
-
-export const SafeAreaIcon: React.FC<IconProps> = ({ size = 15 }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-    <rect x="2" y="2" width="12" height="12" rx="1.5" />
-    <rect x="4.5" y="4.5" width="7" height="7" strokeDasharray="1.5 1.2" />
-  </svg>
-);
-
-export const GridIcon: React.FC<IconProps> = ({ size = 15 }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-    <rect x="2" y="2" width="12" height="12" rx="1.5" />
-    <path d="M6 2V14M10 2V14M2 6H14M2 10H14" />
-  </svg>
-);
-
 export const FullscreenIcon: React.FC<IconProps> = ({ size = 15 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M2.5 5.5V2.5H5.5M10.5 2.5H13.5V5.5M13.5 10.5V13.5H10.5M5.5 13.5H2.5V10.5" />
@@ -205,12 +167,6 @@ export const PlusIcon: React.FC<IconProps> = ({ size = 16 }) => (
 export const CloseIcon: React.FC<IconProps> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
     <path d="M4 4L12 12M12 4L4 12" />
-  </svg>
-);
-
-export const ChevronLeftIcon: React.FC<IconProps> = ({ size = 16 }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M10 3.5L5.5 8L10 12.5" />
   </svg>
 );
 
@@ -292,13 +248,6 @@ export const SlidersIcon: React.FC<IconProps> = ({ size = 16 }) => (
     <circle cx="6" cy="4" r="1.4" fill="currentColor" />
     <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
     <circle cx="5.5" cy="12" r="1.4" fill="currentColor" />
-  </svg>
-);
-
-export const ThemeIcon: React.FC<IconProps> = ({ size = 15 }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-    <circle cx="8" cy="8" r="5.5" />
-    <path d="M8 2.5V13.5C11 13.5 13.5 11 13.5 8C13.5 5 11 2.5 8 2.5Z" fill="currentColor" />
   </svg>
 );
 
