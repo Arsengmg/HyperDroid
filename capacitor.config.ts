@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'HyperDroid',
   webDir: 'dist',
   android: {
-    allowMixedContent: true,
+    allowMixedContent: false,
     backgroundColor: '#0B0C0A'
   },
   server: {

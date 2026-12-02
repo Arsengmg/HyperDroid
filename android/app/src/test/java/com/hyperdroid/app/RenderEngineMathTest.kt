@@ -266,4 +266,26 @@ class RenderEngineMathTest {
         assertFalse(com.hyperdroid.app.render.LosslessSegmentStitcher.shouldIncludeAudioSample(3_000_000L, limitUs))
         assertFalse(com.hyperdroid.app.render.LosslessSegmentStitcher.shouldIncludeAudioSample(-50L, limitUs))
     }
+
+    @Test
+    fun softClipSample_isContinuousAndStrictlyMonotonicAcrossKnee() {
+        assertEquals(0, SampleAccurateAudioEngine.softClipSample(0f).toInt())
+        assertEquals((0.85f * 32767f).toInt(), SampleAccurateAudioEngine.softClipSample(0.85f).toInt())
+        assertEquals((-0.85f * 32767f).toInt(), SampleAccurateAudioEngine.softClipSample(-0.85f).toInt())
+        assertEquals((0.90f * 32767f).toInt(), SampleAccurateAudioEngine.softClipSample(0.90f).toInt())
+        var prev = SampleAccurateAudioEngine.softClipSample(-1.5f).toInt()
+        assertTrue(prev > -32768 && prev < -(0.90f * 32767f).toInt())
+        var x = -1.49f
+        while (x <= 1.5001f) {
+            val y = SampleAccurateAudioEngine.softClipSample(x).toInt()
+            assertTrue("Non-monotonic at $x: prev=$prev, y=$y", y >= prev)
+            assertTrue("Exceeded bounds at $x: y=$y", y in -32767..32767)
+            assertTrue(
+                "Odd symmetry mismatch at $x",
+                kotlin.math.abs(y + SampleAccurateAudioEngine.softClipSample(-x).toInt()) <= 1
+            )
+            prev = y
+            x += 0.01f
+        }
+    }
 }

@@ -19,7 +19,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.util.Base64
 import android.util.Log
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
@@ -31,6 +30,8 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.hyperdroid.app.render.CapabilityProber
+import com.hyperdroid.app.render.ColorGradeParams
+import com.hyperdroid.app.render.GlDualLayerCompositor
 import com.hyperdroid.app.render.OfflineCdnAssetHandler
 import com.hyperdroid.app.render.VirtualWebViewHost
 import com.hyperdroid.app.service.RenderForegroundService
@@ -50,6 +51,7 @@ class HyperRenderPlugin : Plugin() {
 
     private var wifiReceiver: WifiSyncReceiver? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val captureExecutor = Executors.newSingleThreadExecutor()
     private val sessionPickedMediaUris = ConcurrentHashMap.newKeySet<String>()
     private val captureInFlight = AtomicBoolean(false)
 
@@ -78,6 +80,7 @@ class HyperRenderPlugin : Plugin() {
         RenderForegroundService.telemetryListener = null
         wifiReceiver?.shutdown()
         ioExecutor.shutdownNow()
+        captureExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 
@@ -110,6 +113,9 @@ class HyperRenderPlugin : Plugin() {
         }
         val htmlContent = call.getString("htmlContent") ?: return call.reject("Missing htmlContent")
         if (htmlContent.isBlank()) return call.reject("htmlContent cannot be empty")
+        if (htmlContent.length > 16 * 1024 * 1024) {
+            return call.reject("htmlContent exceeds 16 MB limit")
+        }
         val config = call.getObject("config") ?: return call.reject("Missing config")
         val width = config.optInt("width", 0)
         val height = config.optInt("height", 0)
@@ -124,7 +130,7 @@ class HyperRenderPlugin : Plugin() {
         if (!durationSec.isFinite() || durationSec < 0.5) {
             return call.reject("Render durationSec must be >= 0.5")
         }
-        if (!RenderForegroundService.canAcceptNewStart()) {
+        if (!RenderForegroundService.tryAcquireStartSlot()) {
             return call.reject("Export lain sedang berjalan. Batalkan terlebih dahulu.")
         }
 
@@ -147,25 +153,31 @@ class HyperRenderPlugin : Plugin() {
             put("mediaAliases", sanitizedAliases)
         }
 
-        ioExecutor.execute {
-            try {
-                val payloadFile = File(context.cacheDir, "render_job_$jobId.json")
-                payloadFile.writeText(payload.toString())
+        try {
+            ioExecutor.execute {
+                try {
+                    val payloadFile = File(context.cacheDir, "render_job_$jobId.json")
+                    payloadFile.writeText(payload.toString())
 
-                val svcIntent = Intent(context, RenderForegroundService::class.java).apply {
-                    action = RenderForegroundService.ACTION_START
-                    putExtra(RenderForegroundService.EXTRA_PAYLOAD_FILE, payloadFile.absolutePath)
+                    val svcIntent = Intent(context, RenderForegroundService::class.java).apply {
+                        action = RenderForegroundService.ACTION_START
+                        putExtra(RenderForegroundService.EXTRA_PAYLOAD_FILE, payloadFile.absolutePath)
+                    }
+                    ContextCompat.startForegroundService(context, svcIntent)
+
+                    call.resolve(JSObject().apply {
+                        put("jobId", jobId)
+                        put("started", true)
+                    })
+                } catch (ex: Exception) {
+                    RenderForegroundService.releaseStartSlotOnError()
+                    Log.e("HyperDroidPlugin", "Failed dispatching render job $jobId: ${ex.message}", ex)
+                    call.reject("Failed starting render service: ${ex.message}")
                 }
-                ContextCompat.startForegroundService(context, svcIntent)
-
-                call.resolve(JSObject().apply {
-                    put("jobId", jobId)
-                    put("started", true)
-                })
-            } catch (ex: Exception) {
-                Log.e("HyperDroidPlugin", "Failed dispatching render job $jobId: ${ex.message}", ex)
-                call.reject("Failed starting render service: ${ex.message}")
             }
+        } catch (ex: Exception) {
+            RenderForegroundService.releaseStartSlotOnError()
+            call.reject("Failed scheduling render dispatch: ${ex.message}")
         }
     }
 
@@ -191,12 +203,28 @@ class HyperRenderPlugin : Plugin() {
     fun getRenderStatus(call: PluginCall) {
         val snap = RenderForegroundService.latestSnapshot
         if (snap == null) {
-            call.resolve(JSObject().apply {
-                put("jobId", null)
-                put("stage", "IDLE")
-                put("currentFrame", 0)
-                put("totalFrames", 0)
-            })
+            call.resolve(
+                snapshotToJs(
+                    RenderTelemetrySnapshot(
+                        jobId = call.getString("jobId"),
+                        stage = "IDLE",
+                        currentFrame = 0,
+                        totalFrames = 0,
+                        currentSegment = 0,
+                        totalSegments = 0,
+                        renderFps = 0.0,
+                        elapsedMs = 0L,
+                        etaMs = 0L,
+                        thermalStatus = "NOMINAL",
+                        thermalDelayMs = 0L,
+                        availRamMb = 0L,
+                        outputUri = null,
+                        outputPath = null,
+                        errorMessage = null,
+                        diagnostics = null
+                    )
+                )
+            )
         } else {
             call.resolve(snapshotToJs(snap))
         }
@@ -205,10 +233,11 @@ class HyperRenderPlugin : Plugin() {
     @PluginMethod
     fun startWifiPushServer(call: PluginCall) {
         val port = call.getInt("port", 8765) ?: 8765
+        val loopbackOnly = call.getBoolean("loopbackOnly", true) ?: true
         if (port !in 1024..65535) return call.reject("Invalid port range (1024..65535)")
         val receiver = wifiReceiver ?: return call.reject("Receiver unavailable")
         try {
-            val urls = receiver.start(port)
+            val urls = receiver.start(port, loopbackOnly = loopbackOnly)
             call.resolve(wifiStateToJs(receiver, urls))
         } catch (ex: Exception) {
             call.reject("Failed to bind Wi-Fi receiver: ${ex.message}")
@@ -256,59 +285,65 @@ class HyperRenderPlugin : Plugin() {
             call.resolve(JSObject().apply { put("cancelled", true) })
             return
         }
-        sessionPickedMediaUris.add(uri.toString())
+        ioExecutor.execute {
+            sessionPickedMediaUris.add(uri.toString())
 
-        try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (ex: Exception) {
-            Log.w("HyperDroidPlugin", "Persistable URI permission not granted for $uri: ${ex.message}")
-        }
-
-        var fileName = "media_file"
-        var sizeBytes = 0L
-        val cursor: Cursor? = context.contentResolver.query(uri, null, null, null, null)
-        cursor?.use {
-            if (it.moveToFirst()) {
-                val nameIdx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = it.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0) fileName = it.getString(nameIdx) ?: fileName
-                if (sizeIdx >= 0) sizeBytes = it.getLong(sizeIdx)
-            }
-        }
-
-        val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
-        var durationSec: Double? = null
-        if (mimeType.startsWith("audio/") || mimeType.startsWith("video/")) {
-            val mmr = MediaMetadataRetriever()
             try {
-                mmr.setDataSource(context, uri)
-                val msStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                if (msStr != null) {
-                    durationSec = msStr.toLong() / 1000.0
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (ex: Exception) {
+                Log.w("HyperDroidPlugin", "Persistable URI permission not granted for $uri: ${ex.message}")
+            }
+
+            var fileName = "media_file"
+            var sizeBytes = 0L
+            try {
+                val cursor: Cursor? = context.contentResolver.query(uri, null, null, null, null)
+                cursor?.use {
+                    if (it.moveToFirst()) {
+                        val nameIdx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = it.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0) fileName = it.getString(nameIdx) ?: fileName
+                        if (sizeIdx >= 0) sizeBytes = it.getLong(sizeIdx)
+                    }
                 }
             } catch (ex: Exception) {
-                Log.w("HyperDroidPlugin", "MediaMetadataRetriever failed for $uri: ${ex.message}")
-            } finally {
+                Log.w("HyperDroidPlugin", "Metadata query warning for $uri: ${ex.message}")
+            }
+
+            val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            var durationSec: Double? = null
+            if (mimeType.startsWith("audio/") || mimeType.startsWith("video/")) {
+                val mmr = MediaMetadataRetriever()
                 try {
-                    mmr.release()
+                    mmr.setDataSource(context, uri)
+                    val msStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    if (msStr != null) {
+                        durationSec = msStr.toLong() / 1000.0
+                    }
                 } catch (ex: Exception) {
-                    Log.w("HyperDroidPlugin", "MediaMetadataRetriever release warning: ${ex.message}")
+                    Log.w("HyperDroidPlugin", "MediaMetadataRetriever failed for $uri: ${ex.message}")
+                } finally {
+                    try {
+                        mmr.release()
+                    } catch (ex: Exception) {
+                        Log.w("HyperDroidPlugin", "MediaMetadataRetriever release warning: ${ex.message}")
+                    }
                 }
             }
-        }
 
-        val ret = JSObject().apply {
-            put("cancelled", false)
-            put("fileName", fileName)
-            put("mimeType", mimeType)
-            put("sizeBytes", sizeBytes)
-            if (durationSec != null) put("durationSec", durationSec)
-            put("uri", uri.toString())
+            val ret = JSObject().apply {
+                put("cancelled", false)
+                put("fileName", fileName)
+                put("mimeType", mimeType)
+                put("sizeBytes", sizeBytes)
+                if (durationSec != null) put("durationSec", durationSec)
+                put("uri", uri.toString())
+            }
+            call.resolve(ret)
         }
-        call.resolve(ret)
     }
 
     @PluginMethod
@@ -317,6 +352,14 @@ class HyperRenderPlugin : Plugin() {
         val parsedUri = Uri.parse(uriStr)
         if (parsedUri.scheme != "content") {
             return call.reject("Only MediaStore content:// URIs can be shared")
+        }
+        val authority = parsedUri.authority.orEmpty()
+        val isMediaStore = authority.equals(MediaStore.AUTHORITY, ignoreCase = true)
+        val isAllowedLegacyExport = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            isBlockedInternalAuthority(authority, context.packageName) &&
+            (parsedUri.path?.startsWith("/app_movies/") == true || parsedUri.path?.startsWith("/internal_movies/") == true)
+        if (!isMediaStore && !isAllowedLegacyExport) {
+            return call.reject("Unauthorized video URI authority for sharing")
         }
         val title = (call.getString("title") ?: "Share HyperDroid MP4").take(120)
         try {
@@ -333,45 +376,6 @@ class HyperRenderPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun saveImagePng(call: PluginCall) {
-        val rawB64 = call.getString("base64Data")?.trim() ?: return call.reject("Missing base64Data")
-        val cleanB64 = rawB64.replace(Regex("^data:image/png;base64,", RegexOption.IGNORE_CASE), "").trim()
-        if (cleanB64.isEmpty()) {
-            return call.reject("base64Data cannot be empty")
-        }
-        if (cleanB64.length > 45_000_000) {
-            return call.reject("PNG payload exceeds maximum safe size (45 MB)")
-        }
-
-        val safeName = sanitizePngFileName(call.getString("fileName"))
-
-        ioExecutor.execute {
-            try {
-                val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
-                val isPng = bytes.size >= 32 &&
-                    bytes[0] == 0x89.toByte() &&
-                    bytes[1] == 0x50.toByte() &&
-                    bytes[2] == 0x4E.toByte() &&
-                    bytes[3] == 0x47.toByte()
-                if (!isPng) {
-                    call.reject("Invalid PNG image payload")
-                    return@execute
-                }
-                val (contentUri, displayPath, byteSize) = writePngBytesToMediaStore(bytes, safeName)
-                call.resolve(JSObject().apply {
-                    put("saved", true)
-                    put("contentUri", contentUri)
-                    put("displayPath", displayPath)
-                    put("byteSize", byteSize)
-                })
-            } catch (ex: Exception) {
-                Log.e("HyperDroidPlugin", "saveImagePng failed: ${ex.message}", ex)
-                call.reject("Gagal menyimpan gambar PNG: ${ex.message}")
-            }
-        }
-    }
-
-    @PluginMethod
     fun captureFramePng(call: PluginCall) {
         if (RenderForegroundService.isBusy()) {
             return call.reject("Tidak dapat mengambil snapshot saat export video sedang berjalan.")
@@ -384,6 +388,9 @@ class HyperRenderPlugin : Plugin() {
         try {
             val htmlContent = call.getString("htmlContent") ?: return call.reject("Missing htmlContent")
             if (htmlContent.isBlank()) return call.reject("htmlContent cannot be empty")
+            if (htmlContent.length > 16 * 1024 * 1024) {
+                return call.reject("htmlContent exceeds 16 MB limit")
+            }
 
             val reqW = call.getInt("width", 0) ?: 0
             val reqH = call.getInt("height", 0) ?: 0
@@ -404,6 +411,21 @@ class HyperRenderPlugin : Plugin() {
             }
 
             val transparentOverlay = call.getBoolean("transparentOverlay", false) ?: false
+            val gradeObj = call.getObject("colorGrade")
+            val grade = if (gradeObj != null) {
+                ColorGradeParams(
+                    exposure = gradeObj.optDouble("exposure", 0.0).toFloat(),
+                    contrast = gradeObj.optDouble("contrast", 1.0).toFloat(),
+                    saturation = gradeObj.optDouble("saturation", 1.0).toFloat(),
+                    temperature = gradeObj.optDouble("temperature", 0.0).toFloat(),
+                    vignette = gradeObj.optDouble("vignette", 0.0).toFloat()
+                )
+            } else ColorGradeParams()
+            val hasCustomGrade = grade.exposure != 0f ||
+                grade.contrast != 1f ||
+                grade.saturation != 1f ||
+                grade.temperature != 0f ||
+                grade.vignette != 0f
             val safeName = sanitizePngFileName(call.getString("fileName"))
 
             val aliasesArr = call.getArray("mediaAliases") ?: JSArray()
@@ -422,9 +444,10 @@ class HyperRenderPlugin : Plugin() {
                 }
             }
 
-            ioExecutor.execute {
+            captureExecutor.execute {
                 var readerThread: HandlerThread? = null
                 var imageReader: ImageReader? = null
+                var glCompositor: GlDualLayerCompositor? = null
                 var webHost: VirtualWebViewHost? = null
                 var acquiredImage: Image? = null
                 var paddedBitmap: Bitmap? = null
@@ -444,10 +467,24 @@ class HyperRenderPlugin : Plugin() {
                         frameLatchRef.get()?.countDown()
                     }, readerHandler)
 
+                    val renderSurface = if (hasCustomGrade) {
+                        val comp = GlDualLayerCompositor(
+                            width = width,
+                            height = height,
+                            initialEncoderSurface = imageReader.surface,
+                            hasBgVideoLayer = false
+                        )
+                        comp.initGl()
+                        glCompositor = comp
+                        comp.webSurface
+                    } else {
+                        imageReader.surface
+                    }
+
                     webHost = VirtualWebViewHost(
                         context = context,
                         viewportSpec = viewportSpec,
-                        surface = imageReader.surface,
+                        surface = renderSurface,
                         transparentOverlay = transparentOverlay,
                         assetHandler = assetHandler,
                         onRenderProcessCrash = { crashed.set(true) }
@@ -455,13 +492,28 @@ class HyperRenderPlugin : Plugin() {
                     webHost.initializeSync(timeoutMs = 15_000L)
                     if (crashed.get()) error("WebView renderer crashed during PNG snapshot initialization")
 
+                    // Drain initial splash/page-load frame(s) queued before deterministic seek
+                    while (true) {
+                        val stale = imageReader.acquireLatestImage() ?: break
+                        stale.close()
+                    }
+
                     val seekLatch = CountDownLatch(1)
                     frameLatchRef.set(seekLatch)
+                    val webLatch1 = glCompositor?.prepareWebLatch()
                     webHost.renderAndAwaitCompositor(
                         frameIndex = 0,
                         timeSec = rawTimeSec,
                         frameId = 1L,
                         isPrimaryFrame = true
+                    )
+                    glCompositor?.latchAndCompositeFrame(
+                        ptsNs = 0L,
+                        webWaitLatch = webLatch1,
+                        bgWaitLatch = null,
+                        transparentOverlay = transparentOverlay,
+                        grade = grade,
+                        isFirstFrame = true
                     )
                     seekLatch.await(1_500L, TimeUnit.MILLISECONDS)
 
@@ -469,11 +521,20 @@ class HyperRenderPlugin : Plugin() {
                     if (acquiredImage == null && !crashed.get()) {
                         val retryLatch = CountDownLatch(1)
                         frameLatchRef.set(retryLatch)
+                        val webLatch2 = glCompositor?.prepareWebLatch()
                         webHost.renderAndAwaitCompositor(
                             frameIndex = 1,
                             timeSec = rawTimeSec,
                             frameId = 2L,
                             isPrimaryFrame = true
+                        )
+                        glCompositor?.latchAndCompositeFrame(
+                            ptsNs = 33_333_333L,
+                            webWaitLatch = webLatch2,
+                            bgWaitLatch = null,
+                            transparentOverlay = transparentOverlay,
+                            grade = grade,
+                            isFirstFrame = false
                         )
                         retryLatch.await(1_500L, TimeUnit.MILLISECONDS)
                         acquiredImage = imageReader.acquireLatestImage()
@@ -494,7 +555,10 @@ class HyperRenderPlugin : Plugin() {
                     finalBitmap = if (paddedWidth == width) {
                         paddedBitmap
                     } else {
-                        Bitmap.createBitmap(paddedBitmap, 0, 0, width, height)
+                        val cropped = Bitmap.createBitmap(paddedBitmap, 0, 0, width, height)
+                        paddedBitmap.recycle()
+                        paddedBitmap = null
+                        cropped
                     }
 
                     val bos = ByteArrayOutputStream()
@@ -540,6 +604,11 @@ class HyperRenderPlugin : Plugin() {
                         webHost?.release()
                     } catch (e: Exception) {
                         Log.w("HyperDroidPlugin", "capture webHost release warn: ${e.message}")
+                    }
+                    try {
+                        glCompositor?.release()
+                    } catch (e: Exception) {
+                        Log.w("HyperDroidPlugin", "capture glCompositor release warn: ${e.message}")
                     }
                     try {
                         imageReader?.close()

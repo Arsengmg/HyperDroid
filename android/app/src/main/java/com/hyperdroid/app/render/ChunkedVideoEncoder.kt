@@ -20,7 +20,8 @@ class ChunkedVideoEncoder(
     private val fps: Int,
     private val bitrateMbps: Int,
     private val useHevc: Boolean,
-    private val outputFile: File
+    private val outputFile: File,
+    private val pinnedCodecName: String? = null
 ) {
     private var codec: MediaCodec? = null
     private var muxer: MediaMuxer? = null
@@ -42,8 +43,14 @@ class ChunkedVideoEncoder(
     var lastEncodedPtsUs: Long = 0L
         private set
 
-    private fun buildFormat(mime: String, bitrateBps: Int, includeTuning: Boolean): MediaFormat {
-        return MediaFormat.createVideoFormat(mime, width, height).apply {
+    private fun buildFormat(
+        mime: String,
+        bitrateBps: Int,
+        includeTuning: Boolean,
+        fmtWidth: Int = width,
+        fmtHeight: Int = height
+    ): MediaFormat {
+        return MediaFormat.createVideoFormat(mime, fmtWidth, fmtHeight).apply {
             setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -96,6 +103,10 @@ class ChunkedVideoEncoder(
             candidates.addAll(CapabilityProber.selectAdaptiveEncoders(MediaFormat.MIMETYPE_VIDEO_AVC, width, height, fps, reqBitrate))
         }
 
+        if (!pinnedCodecName.isNullOrBlank()) {
+            candidates.sortByDescending { it.name == pinnedCodecName }
+        }
+
         var activeCodec: MediaCodec? = null
         var chosenSpec: SelectedEncoderSpec? = null
         var usedBitrate = reqBitrate
@@ -107,7 +118,13 @@ class ChunkedVideoEncoder(
                 var probeCodec: MediaCodec? = null
                 try {
                     probeCodec = MediaCodec.createByCodecName(spec.name)
-                    val fmt = buildFormat(spec.mimeType, spec.clampedBitrateBps, includeTuning = useTuning)
+                    val fmt = buildFormat(
+                        spec.mimeType,
+                        spec.clampedBitrateBps,
+                        includeTuning = useTuning,
+                        fmtWidth = spec.alignedWidth,
+                        fmtHeight = spec.alignedHeight
+                    )
                     if (useTuning) {
                         applyAvcHighProfileIfSupported(probeCodec, spec.mimeType, fmt)
                     }
@@ -133,9 +150,21 @@ class ChunkedVideoEncoder(
 
         if (activeCodec == null) {
             val byType = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val fallbackFmt = buildFormat(MediaFormat.MIMETYPE_VIDEO_AVC, reqBitrate, includeTuning = false)
-            byType.configure(fallbackFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            activeCodec = byType
+            try {
+                val (fbW, fbH) = CapabilityProber.normalizeTargetDimensions(width, height)
+                val fallbackFmt = buildFormat(
+                    MediaFormat.MIMETYPE_VIDEO_AVC,
+                    reqBitrate,
+                    includeTuning = false,
+                    fmtWidth = fbW,
+                    fmtHeight = fbH
+                )
+                byType.configure(fallbackFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                activeCodec = byType
+            } catch (ex: Throwable) {
+                try { byType.release() } catch (_: Exception) {}
+                throw ex
+            }
         }
 
         activeCodecName = activeCodec.name
@@ -149,18 +178,23 @@ class ChunkedVideoEncoder(
             "Configured encoder=$activeCodecName hw=$isHardwareAccelerated size=${width}x${height} fps=$fps bitrate=$usedBitrate"
         )
 
-        inputSurface = activeCodec.createInputSurface()
-        activeCodec.start()
-        codecStarted = true
-        released = false
         codec = activeCodec
-        muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
-            setOrientationHint(0)
+        released = false
+        try {
+            inputSurface = activeCodec.createInputSurface()
+            activeCodec.start()
+            codecStarted = true
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
+                setOrientationHint(0)
+            }
+            trackIndex = -1
+            muxerStarted = false
+            encodedFrameCount = 0
+            lastEncodedPtsUs = 0L
+        } catch (t: Throwable) {
+            finishAndRelease(hadError = true)
+            throw t
         }
-        trackIndex = -1
-        muxerStarted = false
-        encodedFrameCount = 0
-        lastEncodedPtsUs = 0L
     }
 
     fun drain(endOfStream: Boolean) {

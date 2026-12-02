@@ -31,6 +31,7 @@ import com.hyperdroid.app.render.VirtualWebViewHost
 import com.hyperdroid.app.render.WebAudioCaptureResult
 import org.json.JSONObject
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -70,6 +71,7 @@ class RenderForegroundService : Service() {
     private val pendingJobCount = AtomicInteger(0)
     private val activeWebHostRef = AtomicReference<VirtualWebViewHost?>(null)
     private var wakeLock: PowerManager.WakeLock? = null
+    private val wakeLockLock = Any()
     private var cachedCancelPi: PendingIntent? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -99,6 +101,9 @@ class RenderForegroundService : Service() {
         when (intent?.action) {
             ACTION_CANCEL -> {
                 val reqJobId = intent.getStringExtra(EXTRA_JOB_ID)
+                if (!reqJobId.isNullOrBlank()) {
+                    cancelledJobIds.add(reqJobId.trim())
+                }
                 if (shouldCancelJob(reqJobId, activeJobIdRef.get())) {
                     cancelled.set(true)
                     activeJobCancelled.set(true)
@@ -107,8 +112,19 @@ class RenderForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                ensureChannel()
+                val notif = buildNotification("Preparing GPU render pipeline...", 0, 100)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } else {
+                    startForeground(NOTIF_ID, notif)
+                }
+
                 val payloadPath = intent.getStringExtra(EXTRA_PAYLOAD_FILE)
                 if (payloadPath.isNullOrBlank()) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -121,15 +137,6 @@ class RenderForegroundService : Service() {
                     return START_NOT_STICKY
                 }
                 pendingJobCount.incrementAndGet()
-                ensureChannel()
-                val notif = buildNotification("Preparing GPU render pipeline...", 0, 100)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                } else {
-                    startForeground(NOTIF_ID, notif)
-                }
                 acquireWakeLock(30 * 60 * 1000L)
                 workerExecutor.execute { runJob(File(payloadPath)) }
             }
@@ -137,7 +144,10 @@ class RenderForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun isCancelRequested(): Boolean = cancelled.get() || activeJobCancelled.get()
+    private fun isCancelRequested(jobId: String? = activeJobIdRef.get()): Boolean {
+        if (cancelled.get() || activeJobCancelled.get()) return true
+        return !jobId.isNullOrBlank() && cancelledJobIds.contains(jobId.trim())
+    }
 
     private fun runJob(payloadFile: File) {
         jobRunning.set(true)
@@ -161,6 +171,10 @@ class RenderForegroundService : Service() {
             val payload = JSONObject(payloadFile.readText())
             jobId = payload.getString("jobId")
             activeJobIdRef.set(jobId)
+            if (isCancelRequested(jobId)) {
+                emitCancelled(jobId, 0, 0, 0)
+                return
+            }
             val htmlContent = payload.getString("htmlContent")
             val cfg = payload.getJSONObject("config")
             val aliasesArr = payload.getJSONArray("mediaAliases")
@@ -284,10 +298,20 @@ class RenderForegroundService : Service() {
                     if (segFile.exists()) segFile.delete()
 
                     try {
-                        activeEncoder = ChunkedVideoEncoder(width, height, fps, bitrateMbps, useHevc, segFile)
+                        val effectivePreferHevc = if (segIdx > 0 && activeCodecName.isNotBlank()) {
+                            activeCodecName.contains("hevc", ignoreCase = true) || activeCodecName.contains("265", ignoreCase = true)
+                        } else {
+                            useHevc
+                        }
+                        activeEncoder = ChunkedVideoEncoder(
+                            width, height, fps, bitrateMbps, effectivePreferHevc, segFile,
+                            pinnedCodecName = activeCodecName.takeIf { segIdx > 0 && it.isNotBlank() }
+                        )
                         activeEncoder!!.start()
-                        activeCodecName = activeEncoder!!.activeCodecName
-                        encoderHwAccel = activeEncoder!!.isHardwareAccelerated
+                        if (segIdx == 0) {
+                            activeCodecName = activeEncoder!!.activeCodecName
+                            encoderHwAccel = activeEncoder!!.isHardwareAccelerated
+                        }
 
                         if (glCompositor == null || processCrashed.get()) {
                             try { webHost?.release() } catch (e: Exception) { Log.w("HyperDroidRender", "webHost release warn: ${e.message}") }
@@ -438,16 +462,19 @@ class RenderForegroundService : Service() {
                         }
 
                         if (isCancelRequested()) {
+                            glCompositor?.detachEncoderSurface()
                             activeEncoder?.finishAndRelease(hadError = true)
                             activeEncoder = null
                             emitCancelled(jobId, totalFrames, segIdx, totalSegments)
                             return
                         }
+                        glCompositor?.detachEncoderSurface()
                         activeEncoder!!.finishAndRelease(hadError = false)
                         activeEncoder = null
                         segCompleted = true
                     } catch (err: Throwable) {
                         try {
+                            glCompositor?.detachEncoderSurface()
                             activeEncoder?.finishAndRelease(hadError = true)
                         } catch (relErr: Exception) {
                             Log.w("HyperDroidRender", "Encoder cleanup warn after error: ${relErr.message}")
@@ -517,12 +544,18 @@ class RenderForegroundService : Service() {
                     webAudioEventCount = webAudioResult.eventCount,
                     masterGainDb = masterGainDb,
                     masterMuted = masterMuted,
-                    monoSum = monoSum
+                    monoSum = monoSum,
+                    isCancelled = { isCancelRequested(jobId) }
                 )
                 if (diag.hasAudio) {
                     audioM4a = candidateM4a
                     audioDiag = diag
                 }
+            }
+
+            if (isCancelRequested(jobId)) {
+                emitCancelled(jobId, totalFrames, totalSegments, totalSegments)
+                return
             }
 
             emitTelemetry(
@@ -535,6 +568,11 @@ class RenderForegroundService : Service() {
             updateNotification("Stitching lossless CFR MP4...", 98, 100)
             val stagedMp4 = File(workDir, "final_staged.mp4")
             val stitchDiag = LosslessSegmentStitcher.stitchSegmentsAndAudio(segmentFiles, audioM4a, stagedMp4, fps)
+
+            if (isCancelRequested(jobId)) {
+                emitCancelled(jobId, totalFrames, totalSegments, totalSegments)
+                return
+            }
 
             emitTelemetry(
                 RenderTelemetrySnapshot(
@@ -600,6 +638,7 @@ class RenderForegroundService : Service() {
             try { glCompositor?.release() } catch (e: Exception) { Log.w("HyperDroidRender", "Final glCompositor cleanup warn: ${e.message}") }
             try { payloadFile.delete() } catch (e: Exception) { Log.w("HyperDroidRender", "Payload file delete warn: ${e.message}") }
             try { workDir.deleteRecursively() } catch (e: Exception) { Log.w("HyperDroidRender", "WorkDir cleanup warn: ${e.message}") }
+            cancelledJobIds.remove(jobId)
             activeJobIdRef.set(null)
             jobRunning.set(false)
             serviceBusy.set(false)
@@ -641,20 +680,24 @@ class RenderForegroundService : Service() {
     }
 
     private fun acquireWakeLock(timeoutMs: Long) {
-        releaseWakeLock()
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HyperDroid::RenderWakeLock").apply {
-            acquire(maxOf(60_000L, timeoutMs))
+        synchronized(wakeLockLock) {
+            releaseWakeLock()
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HyperDroid::RenderWakeLock").apply {
+                acquire(maxOf(60_000L, timeoutMs))
+            }
         }
     }
 
     private fun releaseWakeLock() {
-        try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (ex: Exception) {
-            Log.w("HyperDroidRender", "WakeLock release warning: ${ex.message}")
+        synchronized(wakeLockLock) {
+            try {
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+            } catch (ex: Exception) {
+                Log.w("HyperDroidRender", "WakeLock release warning: ${ex.message}")
+            }
+            wakeLock = null
         }
-        wakeLock = null
     }
 
     private fun ensureChannel() {
@@ -709,8 +752,18 @@ class RenderForegroundService : Service() {
         private val activeJobCancelled = AtomicBoolean(false)
         private val serviceBusy = AtomicBoolean(false)
         private val activeJobIdRef = AtomicReference<String?>(null)
+        private val cancelledJobIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+        fun tryAcquireStartSlot(): Boolean = serviceBusy.compareAndSet(false, true)
+
+        fun releaseStartSlotOnError() {
+            serviceBusy.set(false)
+        }
 
         fun requestCancel(jobId: String? = null) {
+            if (!jobId.isNullOrBlank()) {
+                cancelledJobIds.add(jobId.trim())
+            }
             if (shouldCancelJob(jobId, activeJobIdRef.get())) {
                 activeJobCancelled.set(true)
             }
@@ -718,9 +771,6 @@ class RenderForegroundService : Service() {
 
         @JvmStatic
         fun isBusy(): Boolean = serviceBusy.get()
-
-        @JvmStatic
-        fun canAcceptNewStart(): Boolean = !serviceBusy.get() || activeJobCancelled.get()
 
         @JvmStatic
         fun shouldCancelJob(requestedJobId: String?, runningJobId: String?): Boolean {

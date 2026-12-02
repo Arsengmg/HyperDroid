@@ -32,6 +32,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
 
 data class WebAudioCaptureResult(
     val hasAudio: Boolean,
@@ -65,11 +67,15 @@ class VirtualWebViewHost(
 
     private val pageLoadedLatch = CompletableFuture<Unit>()
     private val pendingJsFrames = ConcurrentHashMap<Long, CompletableFuture<String>>()
+    private val activeVisualFutureRef = AtomicReference<CompletableFuture<Unit>?>(null)
     private val crashed = AtomicBoolean(false)
 
     private val audioStreamLock = Any()
     private var audioOutputStream: BufferedOutputStream? = null
+    @Volatile
     private var audioCaptureFuture: CompletableFuture<WebAudioCaptureResult>? = null
+    private var audioWrittenBytes = 0L
+    private var audioMaxBytesBudget = 64L * 1024L * 1024L
 
     @Volatile
     var lastJsError: String? = null
@@ -95,8 +101,9 @@ class VirtualWebViewHost(
                 val wv = createConfiguredWebView(displayCtx)
                 webView = wv
 
+                var pres: Presentation? = null
                 try {
-                    val pres = Presentation(displayCtx, vd.display)
+                    pres = Presentation(displayCtx, vd.display)
                     pres.requestWindowFeature(Window.FEATURE_NO_TITLE)
                     pres.window?.apply {
                         addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
@@ -114,6 +121,8 @@ class VirtualWebViewHost(
                     presentation = pres
                 } catch (presEx: Exception) {
                     Log.w("HyperDroidWebView", "Presentation failed, falling back to WindowManager: ${presEx.message}")
+                    try { pres?.dismiss() } catch (_: Exception) {}
+                    (wv.parent as? ViewGroup)?.removeView(wv)
                     val wm = displayCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                     val root = FrameLayout(displayCtx)
                     root.setPadding(0, 0, 0, 0)
@@ -165,7 +174,7 @@ class VirtualWebViewHost(
                 allowUniversalAccessFromFileURLs = false
                 setGeolocationEnabled(false)
                 mediaPlaybackRequiresUserGesture = false
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 useWideViewPort = true
                 loadWithOverviewMode = false
                 textZoom = 100
@@ -201,11 +210,20 @@ class VirtualWebViewHost(
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
                     crashed.set(true)
+                    val crashEx = IllegalStateException("WebView renderer process died")
+                    if (!pageLoadedLatch.isDone) {
+                        pageLoadedLatch.completeExceptionally(crashEx)
+                    }
                     for ((_, fut) in pendingJsFrames) {
-                        fut.completeExceptionally(IllegalStateException("WebView renderer process died"))
+                        fut.completeExceptionally(crashEx)
                     }
                     pendingJsFrames.clear()
-                    audioCaptureFuture?.completeExceptionally(IllegalStateException("WebView renderer died during audio capture"))
+                    activeVisualFutureRef.getAndSet(null)?.completeExceptionally(crashEx)
+                    synchronized(audioStreamLock) {
+                        audioCaptureFuture?.completeExceptionally(
+                            IllegalStateException("WebView renderer died during audio capture")
+                        )
+                    }
                     onRenderProcessCrash()
                     return true
                 }
@@ -255,6 +273,7 @@ class VirtualWebViewHost(
         }
 
         val visualFuture = CompletableFuture<Unit>()
+        activeVisualFutureRef.set(visualFuture)
         mainHandler.post {
             val wv = webView
             if (wv == null || crashed.get()) {
@@ -272,6 +291,8 @@ class VirtualWebViewHost(
             visualFuture.get(watchdogMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             error("${watchdogMs}ms Watchdog Timeout waiting for Chromium VisualStateCallback at frame $frameIndex.")
+        } finally {
+            activeVisualFutureRef.compareAndSet(visualFuture, null)
         }
     }
 
@@ -285,6 +306,11 @@ class VirtualWebViewHost(
         val fut = CompletableFuture<WebAudioCaptureResult>()
         synchronized(audioStreamLock) {
             audioCaptureFuture = fut
+            audioWrittenBytes = 0L
+            audioMaxBytesBudget = maxOf(
+                4L * 1024L * 1024L,
+                ceil(durationSec * sampleRate.toDouble() * 4.0 * 1.15).toLong()
+            )
             audioOutputStream = BufferedOutputStream(FileOutputStream(outputPcmFile), 64 * 1024)
         }
 
@@ -324,6 +350,9 @@ class VirtualWebViewHost(
         for ((id, fut) in pendingJsFrames) {
             fut.completeExceptionally(ex)
             pendingJsFrames.remove(id)
+        }
+        activeVisualFutureRef.getAndSet(null)?.let { vf ->
+            if (!vf.isDone) vf.completeExceptionally(ex)
         }
         synchronized(audioStreamLock) {
             val af = audioCaptureFuture
@@ -397,14 +426,29 @@ class VirtualWebViewHost(
         @JavascriptInterface
         fun onWebAudioPcmChunk(base64Pcm: String?) {
             if (base64Pcm.isNullOrEmpty()) return
+            if (base64Pcm.length > 512_000) {
+                val err = IllegalArgumentException("Oversized Web Audio PCM chunk (${base64Pcm.length} chars)")
+                synchronized(audioStreamLock) {
+                    audioCaptureFuture?.completeExceptionally(err)
+                }
+                return
+            }
             try {
                 val bytes = Base64.decode(base64Pcm, Base64.DEFAULT)
                 synchronized(audioStreamLock) {
+                    if (audioWrittenBytes + bytes.size > audioMaxBytesBudget) {
+                        val err = IllegalStateException("Web Audio PCM capture exceeded byte budget ($audioMaxBytesBudget bytes)")
+                        audioCaptureFuture?.completeExceptionally(err)
+                        return
+                    }
                     audioOutputStream?.write(bytes)
+                    audioWrittenBytes += bytes.size
                 }
             } catch (ex: Exception) {
                 Log.e("HyperDroidWebView", "Failed writing Web Audio PCM chunk: ${ex.message}", ex)
-                audioCaptureFuture?.completeExceptionally(ex)
+                synchronized(audioStreamLock) {
+                    audioCaptureFuture?.completeExceptionally(ex)
+                }
             }
         }
 
@@ -417,7 +461,7 @@ class VirtualWebViewHost(
             post1sPeakAmp: Double,
             errorMessage: String?
         ) {
-            val fut = audioCaptureFuture ?: return
+            val fut = synchronized(audioStreamLock) { audioCaptureFuture } ?: return
             if (!ok) {
                 val msg = (errorMessage ?: "Unknown Web Audio offline capture error").take(512)
                 fut.completeExceptionally(IllegalStateException("Web Audio capture failed: $msg"))

@@ -241,7 +241,12 @@ object CapabilityProber {
 
         val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
         val chosenInfo = chosenSpec?.let { spec -> codecs.firstOrNull { it.name == spec.name } }
-        val caps = chosenInfo?.getCapabilitiesForType(chosenSpec.mimeType)?.videoCapabilities
+        val caps = try {
+            chosenInfo?.getCapabilitiesForType(chosenSpec.mimeType)?.videoCapabilities
+        } catch (ex: Exception) {
+            Log.w("HyperDroidCaps", "Failed reading videoCapabilities for ${chosenSpec?.name}: ${ex.message}")
+            null
+        }
 
         val maxW = caps?.supportedWidths?.upper ?: 1920
         val maxH = caps?.supportedHeights?.upper ?: 1920
@@ -265,20 +270,6 @@ object CapabilityProber {
             thermalStatus = ThermalGovernor.getThermalLabel(context),
             androidSdkInt = Build.VERSION.SDK_INT
         )
-    }
-
-    fun selectBestEncoderName(
-        mimeType: String,
-        preferHardware: Boolean = true,
-        reqWidth: Int = 1920,
-        reqHeight: Int = 1080
-    ): String? {
-        val candidates = selectAdaptiveEncoders(mimeType, reqWidth, reqHeight, 30, 12_000_000)
-        return if (preferHardware) {
-            candidates.firstOrNull()?.name
-        } else {
-            candidates.lastOrNull { !it.isHardwareAccelerated }?.name ?: candidates.lastOrNull()?.name
-        }
     }
 
     private fun isHardwareCodec(info: MediaCodecInfo): Boolean {

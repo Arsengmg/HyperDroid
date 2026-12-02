@@ -44,60 +44,68 @@ class WifiSyncReceiver(
     )
 
     private val running = AtomicBoolean(false)
-    private var serverSocket: ServerSocket? = null
+    private val serverLock = Any()
+    @Volatile private var serverSocket: ServerSocket? = null
     private val acceptExecutor = Executors.newSingleThreadExecutor()
     private val clientExecutor = Executors.newFixedThreadPool(2)
     private val authFailures = ConcurrentHashMap<String, AuthAttemptState>()
 
-    var port: Int = 8765
+    @Volatile var port: Int = 8765
         private set
-    var token: String = generateSessionToken()
+    @Volatile var token: String = generateSessionToken()
         private set
-    var lastReceivedName: String? = null
+    @Volatile var loopbackMode: Boolean = true
         private set
-    var lastReceivedAt: Long? = null
+    @Volatile var lastReceivedName: String? = null
+        private set
+    @Volatile var lastReceivedAt: Long? = null
         private set
 
-    fun start(listenPort: Int = 8765, loopbackOnly: Boolean = false): List<String> {
+    fun start(listenPort: Int = 8765, loopbackOnly: Boolean = true): List<String> {
         require(listenPort in 1024..65535) { "Port must be between 1024 and 65535" }
-        if (running.get()) return getLocalUrls()
-        port = listenPort
-        token = generateSessionToken()
-        authFailures.clear()
-        val ss = ServerSocket().apply {
-            reuseAddress = true
-            val bindAddr = if (loopbackOnly) {
-                InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort)
-            } else {
-                InetSocketAddress(listenPort)
+        synchronized(serverLock) {
+            if (running.get()) return getLocalUrls()
+            port = listenPort
+            loopbackMode = loopbackOnly
+            token = generateSessionToken()
+            authFailures.clear()
+            val ss = ServerSocket().apply {
+                reuseAddress = true
+                val bindAddr = if (loopbackOnly) {
+                    InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort)
+                } else {
+                    InetSocketAddress(listenPort)
+                }
+                bind(bindAddr)
             }
-            bind(bindAddr)
-        }
-        serverSocket = ss
-        running.set(true)
+            serverSocket = ss
+            running.set(true)
 
-        acceptExecutor.execute {
-            while (running.get() && !ss.isClosed) {
-                try {
-                    val client = ss.accept()
-                    clientExecutor.execute { handleClient(client) }
-                } catch (ex: Exception) {
-                    if (!running.get()) break
-                    Log.w("HyperDroidWifi", "Accept error in WifiSyncReceiver: ${ex.message}")
+            acceptExecutor.execute {
+                while (running.get() && !ss.isClosed) {
+                    try {
+                        val client = ss.accept()
+                        clientExecutor.execute { handleClient(client) }
+                    } catch (ex: Exception) {
+                        if (!running.get()) break
+                        Log.w("HyperDroidWifi", "Accept error in WifiSyncReceiver: ${ex.message}")
+                    }
                 }
             }
+            return getLocalUrls()
         }
-        return getLocalUrls()
     }
 
     fun stop() {
-        running.set(false)
-        try {
-            serverSocket?.close()
-        } catch (ex: Exception) {
-            Log.w("HyperDroidWifi", "ServerSocket close warning: ${ex.message}")
+        synchronized(serverLock) {
+            running.set(false)
+            try {
+                serverSocket?.close()
+            } catch (ex: Exception) {
+                Log.w("HyperDroidWifi", "ServerSocket close warning: ${ex.message}")
+            }
+            serverSocket = null
         }
-        serverSocket = null
     }
 
     fun shutdown() {
@@ -109,6 +117,9 @@ class WifiSyncReceiver(
     fun isRunning(): Boolean = running.get()
 
     fun getLocalUrls(): List<String> {
+        if (loopbackMode) {
+            return listOf("http://127.0.0.1:$port")
+        }
         val list = ArrayList<String>()
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces()
@@ -130,8 +141,27 @@ class WifiSyncReceiver(
         return list
     }
 
+    private fun isAllowedHostHeader(hostHeader: String?): Boolean {
+        if (hostHeader.isNullOrBlank()) return false
+        val raw = hostHeader.trim().lowercase()
+        val hostOnly = if (raw.startsWith("[")) {
+            raw.substringAfter("[").substringBefore("]")
+        } else {
+            raw.substringBefore(":")
+        }
+        if (hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1") {
+            return true
+        }
+        if (loopbackMode) return false
+        return getLocalUrls().any { url ->
+            val uHost = url.removePrefix("http://").substringBefore(":")
+            uHost.equals(hostOnly, ignoreCase = true)
+        }
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
+            val deadlineMs = System.currentTimeMillis() + 15_000L
             sock.soTimeout = 10_000
             val inp = BufferedInputStream(sock.getInputStream())
             val out = sock.getOutputStream()
@@ -140,16 +170,25 @@ class WifiSyncReceiver(
             var prev3 = 0
             var prev2 = 0
             var prev1 = 0
+            var headersComplete = false
             while (headerBytes.size() < 16384) {
+                val remMs = deadlineMs - System.currentTimeMillis()
+                if (remMs <= 0L) return
+                sock.soTimeout = minOf(10_000, remMs.toInt())
                 val b = inp.read()
                 if (b == -1) return
                 headerBytes.write(b)
                 if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                    headersComplete = true
                     break
                 }
                 prev3 = prev2
                 prev2 = prev1
                 prev1 = b
+            }
+            if (!headersComplete) {
+                sendJson(out, 431, """{"error":"Request headers too large"}""")
+                return
             }
 
             val headerText = headerBytes.toString(StandardCharsets.UTF_8.name())
@@ -172,6 +211,11 @@ class WifiSyncReceiver(
                 }
             }
 
+            if (headers.containsKey("origin") || (headers.containsKey("host") && !isAllowedHostHeader(headers["host"]))) {
+                sendJson(out, 403, """{"error":"Forbidden origin or host"}""")
+                return
+            }
+
             if (method == "GET" && path == "/health") {
                 sendJson(out, 200, """{"status":"ok","service":"HyperDroid","port":$port}""")
                 return
@@ -184,6 +228,9 @@ class WifiSyncReceiver(
 
             val remoteIp = sock.inetAddress?.hostAddress ?: "unknown"
             val nowMs = System.currentTimeMillis()
+            if (authFailures.size > 256) {
+                authFailures.entries.removeIf { it.value.blockedUntilMs in 1..nowMs }
+            }
             val curState = authFailures[remoteIp]
             if (curState != null && curState.blockedUntilMs > nowMs) {
                 sendJson(out, 429, """{"error":"Too many authentication failures. Try again later."}""")
@@ -194,6 +241,10 @@ class WifiSyncReceiver(
             val expectedBytes = token.toByteArray(StandardCharsets.UTF_8)
             val providedBytes = reqToken.toByteArray(StandardCharsets.UTF_8)
             if (expectedBytes.isEmpty() || !MessageDigest.isEqual(expectedBytes, providedBytes)) {
+                if (authFailures.size >= 512 && !authFailures.containsKey(remoteIp)) {
+                    sendJson(out, 429, """{"error":"Too many authentication failures. Try again later."}""")
+                    return
+                }
                 val updated = authFailures.compute(remoteIp) { _, prev ->
                     val activePrev = if (prev != null && prev.blockedUntilMs in 1..nowMs) 0 else (prev?.failures ?: 0)
                     val nextFailures = activePrev + 1
@@ -215,16 +266,30 @@ class WifiSyncReceiver(
                 return
             }
 
-            val body = ByteArray(contentLength)
+            val bodyStream = ByteArrayOutputStream(minOf(contentLength, 64 * 1024))
+            val chunk = ByteArray(8192)
             var readTotal = 0
             while (readTotal < contentLength) {
-                val n = inp.read(body, readTotal, contentLength - readTotal)
+                val remMs = deadlineMs - System.currentTimeMillis()
+                if (remMs <= 0L) {
+                    sendJson(out, 400, """{"error":"Request body timed out"}""")
+                    return
+                }
+                sock.soTimeout = minOf(10_000, remMs.toInt())
+                val toRead = minOf(chunk.size, contentLength - readTotal)
+                val n = inp.read(chunk, 0, toRead)
                 if (n < 0) break
+                bodyStream.write(chunk, 0, n)
                 readTotal += n
             }
+            if (readTotal != contentLength) {
+                sendJson(out, 400, """{"error":"Incomplete request body"}""")
+                return
+            }
+            val body = bodyStream.toByteArray()
 
             val json = try {
-                JSONObject(String(body, 0, readTotal, StandardCharsets.UTF_8))
+                JSONObject(String(body, StandardCharsets.UTF_8))
             } catch (ex: JSONException) {
                 sendJson(out, 400, """{"error":"Invalid JSON payload"}""")
                 return
@@ -265,9 +330,11 @@ class WifiSyncReceiver(
             200 -> "OK"
             400 -> "Bad Request"
             401 -> "Unauthorized"
+            403 -> "Forbidden"
             404 -> "Not Found"
             413 -> "Payload Too Large"
             429 -> "Too Many Requests"
+            431 -> "Request Header Fields Too Large"
             else -> "Error"
         }
         val resp = "HTTP/1.1 $status $statusText\r\n" +

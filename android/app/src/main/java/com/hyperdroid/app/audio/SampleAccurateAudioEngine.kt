@@ -20,6 +20,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sign
 import kotlin.math.tanh
 
 data class AudioTrackInput(
@@ -66,7 +67,13 @@ object SampleAccurateAudioEngine {
 
     @JvmStatic
     fun softClipSample(value: Float): Short {
-        val limited = if (value > 0.9f || value < -0.9f) tanh(value.toDouble()).toFloat() else value
+        val mag = abs(value)
+        val limited = if (mag > 0.9f) {
+            val knee = 0.9f + 0.1f * tanh(((mag - 0.9f) / 0.1f).toDouble()).toFloat()
+            sign(value) * knee
+        } else {
+            value
+        }
         val scaled = (limited * 32767f).toInt().coerceIn(-32768, 32767)
         return scaled.toShort()
     }
@@ -104,10 +111,23 @@ object SampleAccurateAudioEngine {
         webAudioEventCount: Int = 0,
         masterGainDb: Float = 0f,
         masterMuted: Boolean = false,
-        monoSum: Boolean = false
+        monoSum: Boolean = false,
+        isCancelled: () -> Boolean = { false }
     ): AudioEncodeDiagnostics {
-        val hasWebAudio = webAudioPcmFile != null && webAudioPcmFile.exists() && webAudioPcmFile.length() > 0L
+        if (masterMuted) {
+            return AudioEncodeDiagnostics(
+                hasAudio = false,
+                sampleRate = SAMPLE_RATE,
+                totalAudioSamples = 0L,
+                lastAudioPtsMs = 0L,
+                overallPeakAmplitude = 0f,
+                post1sPeakAmplitude = 0f,
+                webAudioEventCount = webAudioEventCount,
+                externalTrackCount = 0
+            )
+        }
         val hasAnySolo = tracks.any { it.solo && !it.muted }
+        val hasWebAudio = !hasAnySolo && webAudioPcmFile != null && webAudioPcmFile.exists() && webAudioPcmFile.length() > 0L
         val audibleTracks = tracks.filter { t ->
             !t.muted && (!hasAnySolo || t.solo)
         }
@@ -126,20 +146,22 @@ object SampleAccurateAudioEngine {
         }
 
         val totalTargetFrames = computeExactSampleFramesLong(durationSec)
-        val masterScalar = if (masterMuted) 0f else 10.0.pow(masterGainDb.coerceIn(-24f, 6f) / 20.0).toFloat()
+        val masterScalar = 10.0.pow(masterGainDb.coerceIn(-24f, 6f) / 20.0).toFloat()
         val preparedExternals = ArrayList<PreparedExternalStream>()
 
         try {
             for ((idx, track) in audibleTracks.withIndex()) {
+                if (isCancelled()) error("Audio decode cancelled")
                 val trackPcmFile = File(workDir, "ext_track_${idx}.pcm")
                 val decodedFrames = decodeTrackTo48kStereoPcmFile(
                     context = context,
                     track = track,
                     maxTargetFrames = totalTargetFrames,
-                    outPcmFile = trackPcmFile
+                    outPcmFile = trackPcmFile,
+                    isCancelled = isCancelled
                 )
                 if (decodedFrames > 0L) {
-                    val startOffset = if (track.isBgm) 0L else maxOf(0L, (track.startTimeSec * SAMPLE_RATE).toLong())
+                    val startOffset = maxOf(0L, (track.startTimeSec * SAMPLE_RATE).toLong())
                     val trackGain = track.volume.coerceIn(0f, 1.5f) * masterScalar
                     preparedExternals.add(
                         PreparedExternalStream(
@@ -164,7 +186,8 @@ object SampleAccurateAudioEngine {
                 monoSum = monoSum,
                 externals = preparedExternals,
                 outputFile = outputM4a,
-                webAudioEventCount = webAudioEventCount
+                webAudioEventCount = webAudioEventCount,
+                isCancelled = isCancelled
             )
         } finally {
             for (ext in preparedExternals) {
@@ -178,14 +201,16 @@ object SampleAccurateAudioEngine {
         context: Context,
         track: AudioTrackInput,
         maxTargetFrames: Long,
-        outPcmFile: File
+        outPcmFile: File,
+        isCancelled: () -> Boolean
     ): Long {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
-        val outStream = BufferedOutputStream(FileOutputStream(outPcmFile), 64 * 1024)
+        var outStream: BufferedOutputStream? = null
         var totalWrittenFrames = 0L
 
         try {
+            outStream = BufferedOutputStream(FileOutputStream(outPcmFile), 64 * 1024)
             extractor.setDataSource(context, track.uri, null)
             var trackIndex = -1
             var format: MediaFormat? = null
@@ -214,11 +239,14 @@ object SampleAccurateAudioEngine {
             val info = MediaCodec.BufferInfo()
             var inputEos = false
             var outputEos = false
+            var tryAgainAfterEos = 0
+            var totalWaitSpins = 0
             var pendingSrc = ShortArray(0)
             var srcPos = 0.0
             val byteOutScratch = ByteArray(16384 * 4)
 
             while (!outputEos && totalWrittenFrames < maxTargetFrames) {
+                if (isCancelled()) error("Audio decode cancelled")
                 if (!inputEos) {
                     val inIdx = decoder.dequeueInputBuffer(5_000)
                     if (inIdx >= 0) {
@@ -235,7 +263,20 @@ object SampleAccurateAudioEngine {
                 }
 
                 val outIdx = decoder.dequeueOutputBuffer(info, 5_000)
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    totalWaitSpins++
+                    if (inputEos) {
+                        tryAgainAfterEos++
+                        if (tryAgainAfterEos > 400) {
+                            Log.w("HyperDroidAudio", "Audio decoder stalled after input EOS (${track.alias}); breaking safely.")
+                            break
+                        }
+                    } else if (totalWaitSpins > 2400) {
+                        error("Audio decoder stalled without progress (${track.alias})")
+                    }
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    tryAgainAfterEos = 0
+                    totalWaitSpins = 0
                     val outFmt = decoder.outputFormat
                     if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                         srcRate = maxOf(8000, outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE))
@@ -244,6 +285,8 @@ object SampleAccurateAudioEngine {
                         srcCh = maxOf(1, outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
                     }
                 } else if (outIdx >= 0) {
+                    tryAgainAfterEos = 0
+                    totalWaitSpins = 0
                     val outBuf = decoder.getOutputBuffer(outIdx)!!
                     if (info.size > 0) {
                         outBuf.position(info.offset)
@@ -324,7 +367,7 @@ object SampleAccurateAudioEngine {
         } catch (ex: Exception) {
             throw IllegalStateException("Audio decode failed (${track.alias}): ${ex.message}", ex)
         } finally {
-            try { outStream.close() } catch (e: Exception) { Log.w("HyperDroidAudio", "Close PCM out warning: ${e.message}") }
+            try { outStream?.close() } catch (e: Exception) { Log.w("HyperDroidAudio", "Close PCM out warning: ${e.message}") }
             try { decoder?.stop() } catch (e: Exception) { Log.w("HyperDroidAudio", "Decoder stop warning: ${e.message}") }
             try { decoder?.release() } catch (e: Exception) { Log.w("HyperDroidAudio", "Decoder release warning: ${e.message}") }
             try { extractor.release() } catch (e: Exception) { Log.w("HyperDroidAudio", "Extractor release warning: ${e.message}") }
@@ -338,7 +381,8 @@ object SampleAccurateAudioEngine {
         monoSum: Boolean,
         externals: List<PreparedExternalStream>,
         outputFile: File,
-        webAudioEventCount: Int
+        webAudioEventCount: Int,
+        isCancelled: () -> Boolean
     ): AudioEncodeDiagnostics {
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNELS).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -346,18 +390,11 @@ object SampleAccurateAudioEngine {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
         }
 
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        encoder.start()
-
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
         var trackIdx = -1
         var muxerStarted = false
-
-        val webInStream = webAudioPcmFile?.let { BufferedInputStream(FileInputStream(it), 64 * 1024) }
-        for (ext in externals) {
-            ext.raf = RandomAccessFile(ext.pcmFile, "r")
-        }
+        var webInStream: BufferedInputStream? = null
 
         val mixFloat = FloatArray(CHUNK_FRAMES * CHANNELS)
         val rawByteBuf = ByteArray(CHUNK_FRAMES * CHANNELS * 2)
@@ -370,11 +407,12 @@ object SampleAccurateAudioEngine {
         var lastAudioPtsUs = 0L
         val info = MediaCodec.BufferInfo()
 
-        fun drainAvailable(endOfStream: Boolean) {
+        fun drainAvailable(activeEnc: MediaCodec, activeMuxer: MediaMuxer, endOfStream: Boolean) {
             val timeoutUs = if (endOfStream) 10_000L else 0L
             var eosTryCount = 0
             while (true) {
-                val outIdx = encoder.dequeueOutputBuffer(info, timeoutUs)
+                if (isCancelled()) error("AAC encode cancelled")
+                val outIdx = activeEnc.dequeueOutputBuffer(info, timeoutUs)
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     if (!endOfStream) break
                     eosTryCount++
@@ -383,29 +421,29 @@ object SampleAccurateAudioEngine {
                     }
                 } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     if (muxerStarted) error("AAC muxer format changed twice")
-                    trackIdx = muxer.addTrack(encoder.outputFormat)
-                    muxer.start()
+                    trackIdx = activeMuxer.addTrack(activeEnc.outputFormat)
+                    activeMuxer.start()
                     muxerStarted = true
                 } else if (outIdx >= 0) {
                     eosTryCount = 0
-                    val outBuf = encoder.getOutputBuffer(outIdx)!!
+                    val outBuf = activeEnc.getOutputBuffer(outIdx)!!
                     if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                         info.size = 0
                     }
                     if (info.size > 0) {
                         if (!muxerStarted) {
-                            trackIdx = muxer.addTrack(encoder.outputFormat)
-                            muxer.start()
+                            trackIdx = activeMuxer.addTrack(activeEnc.outputFormat)
+                            activeMuxer.start()
                             muxerStarted = true
                         }
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
-                        muxer.writeSampleData(trackIdx, outBuf, info)
+                        activeMuxer.writeSampleData(trackIdx, outBuf, info)
                         if (info.presentationTimeUs > lastAudioPtsUs) {
                             lastAudioPtsUs = info.presentationTimeUs
                         }
                     }
-                    encoder.releaseOutputBuffer(outIdx, false)
+                    activeEnc.releaseOutputBuffer(outIdx, false)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         break
                     }
@@ -414,7 +452,21 @@ object SampleAccurateAudioEngine {
         }
 
         try {
+            val activeEnc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            encoder = activeEnc
+            activeEnc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            activeEnc.start()
+
+            val activeMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = activeMuxer
+
+            webInStream = webAudioPcmFile?.let { BufferedInputStream(FileInputStream(it), 64 * 1024) }
+            for (ext in externals) {
+                ext.raf = RandomAccessFile(ext.pcmFile, "r")
+            }
+
             while (frameOffset < totalTargetFrames) {
+                if (isCancelled()) error("AAC encode cancelled")
                 val curFrames = min(CHUNK_FRAMES.toLong(), totalTargetFrames - frameOffset).toInt()
                 val curShorts = curFrames * CHANNELS
                 for (i in 0 until curShorts) mixFloat[i] = 0f
@@ -442,7 +494,12 @@ object SampleAccurateAudioEngine {
                         var dstF = 0
                         while (dstF < curFrames) {
                             val globalF = frameOffset + dstF
-                            val srcFrameIdx = globalF % ext.totalFrames
+                            if (globalF < ext.startOffsetFrames) {
+                                val skip = min((curFrames - dstF).toLong(), ext.startOffsetFrames - globalF).toInt()
+                                dstF += skip
+                                continue
+                            }
+                            val srcFrameIdx = (globalF - ext.startOffsetFrames) % ext.totalFrames
                             val targetBytePos = srcFrameIdx * 4L
                             if (raf.filePointer != targetBytePos) {
                                 raf.seek(targetBytePos)
@@ -509,43 +566,53 @@ object SampleAccurateAudioEngine {
 
                 // 4. Feed chunk to AAC encoder keeping stereo sample pairs intact (even short counts)
                 var shortCursor = 0
+                var inputRetrySpins = 0
                 while (shortCursor < curShorts) {
-                    val inIdx = encoder.dequeueInputBuffer(10_000)
+                    if (isCancelled()) error("AAC encode cancelled")
+                    val inIdx = activeEnc.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
-                        val inBuf = encoder.getInputBuffer(inIdx)!!
+                        inputRetrySpins = 0
+                        val inBuf = activeEnc.getInputBuffer(inIdx)!!
                         inBuf.clear()
                         val remaining = curShorts - shortCursor
                         val capEvenShorts = ((inBuf.capacity() / 2) and 1.inv()).coerceAtLeast(CHANNELS)
                         val batchShorts = min(remaining, capEvenShorts) and 1.inv()
                         inBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(chunkShorts, shortCursor, batchShorts)
                         val ptsUs = (framesSubmitted * 1_000_000L) / SAMPLE_RATE
-                        encoder.queueInputBuffer(inIdx, 0, batchShorts * 2, ptsUs, 0)
+                        activeEnc.queueInputBuffer(inIdx, 0, batchShorts * 2, ptsUs, 0)
                         shortCursor += batchShorts
                         framesSubmitted += (batchShorts / CHANNELS)
+                    } else {
+                        inputRetrySpins++
+                        if (inputRetrySpins > 500) error("AAC encoder input buffer timeout after 5000ms")
                     }
-                    drainAvailable(endOfStream = false)
+                    drainAvailable(activeEnc, activeMuxer, endOfStream = false)
                 }
 
                 frameOffset += curFrames
             }
 
             // 5. Send final EOS only after all samples up to durationSec are enqueued
+            var eosQueueSpins = 0
             while (true) {
-                val inIdx = encoder.dequeueInputBuffer(10_000)
+                if (isCancelled()) error("AAC encode cancelled")
+                val inIdx = activeEnc.dequeueInputBuffer(10_000)
                 if (inIdx >= 0) {
                     val eosPtsUs = (framesSubmitted * 1_000_000L) / SAMPLE_RATE
-                    encoder.queueInputBuffer(inIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    activeEnc.queueInputBuffer(inIdx, 0, 0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     break
                 }
-                drainAvailable(endOfStream = false)
+                eosQueueSpins++
+                if (eosQueueSpins > 500) error("AAC encoder EOS queue timeout after 5000ms")
+                drainAvailable(activeEnc, activeMuxer, endOfStream = false)
             }
-            drainAvailable(endOfStream = true)
+            drainAvailable(activeEnc, activeMuxer, endOfStream = true)
         } finally {
             try { webInStream?.close() } catch (e: Exception) { Log.w("HyperDroidAudio", "Close web audio stream warning: ${e.message}") }
-            try { encoder.stop() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC encoder stop warning: ${e.message}") }
-            try { encoder.release() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC encoder release warning: ${e.message}") }
-            try { if (muxerStarted) muxer.stop() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC muxer stop warning: ${e.message}") }
-            try { muxer.release() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC muxer release warning: ${e.message}") }
+            try { encoder?.stop() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC encoder stop warning: ${e.message}") }
+            try { encoder?.release() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC encoder release warning: ${e.message}") }
+            try { if (muxerStarted) muxer?.stop() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC muxer stop warning: ${e.message}") }
+            try { muxer?.release() } catch (e: Exception) { Log.w("HyperDroidAudio", "AAC muxer release warning: ${e.message}") }
         }
 
         val ok = outputFile.exists() && outputFile.length() > 0L

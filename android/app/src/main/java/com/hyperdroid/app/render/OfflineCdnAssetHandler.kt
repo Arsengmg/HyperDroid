@@ -5,11 +5,9 @@ import android.net.Uri
 import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
 import java.io.FileNotFoundException
 import java.io.InputStream
-import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 /**
@@ -22,17 +20,14 @@ class OfflineCdnAssetHandler(
     private val mediaAliasUriMap: Map<String, String>
 ) {
     private val preparedHtml: String = prepareOfflineHtml(htmlContent)
-    private val assetLoader = WebViewAssetLoader.Builder()
-        .setDomain("appassets.androidplatform.net")
-        .addPathHandler("/vendor/", WebViewAssetLoader.AssetsPathHandler(context))
-        .build()
 
     companion object {
-        private const val VENDOR_BASE_URL = "https://appassets.androidplatform.net/vendor/"
+        private const val APP_ORIGIN = "https://appassets.androidplatform.net"
+        private const val VENDOR_BASE_URL = "$APP_ORIGIN/vendor/"
 
         private val CDN_RULES: List<Pair<Regex, String>> = listOf(
-            Regex("""TextPlugin(?:\.min)?\.m?js""", RegexOption.IGNORE_CASE) to "vendor/TextPlugin.min.js",
-            Regex("""MotionPathPlugin(?:\.min)?\.m?js""", RegexOption.IGNORE_CASE) to "vendor/MotionPathPlugin.min.js",
+            Regex("""(?:^|/)TextPlugin(?:\.min)?\.m?js(?:[?#]|$)""", RegexOption.IGNORE_CASE) to "vendor/TextPlugin.min.js",
+            Regex("""(?:^|/)MotionPathPlugin(?:\.min)?\.m?js(?:[?#]|$)""", RegexOption.IGNORE_CASE) to "vendor/MotionPathPlugin.min.js",
             Regex(
                 """(?:^|/)gsap(?:\.(?:min|umd|esm))?\.m?js(?:[?#]|$)|^https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh|cdn\.skypack\.dev)/gsap(?:@[^/?#]+)?(?:/(?:\+esm|(?:dist/)?gsap(?:\.(?:min|umd|esm))?\.m?js)?)?(?:[?#]|$)""",
                 RegexOption.IGNORE_CASE
@@ -41,9 +36,9 @@ class OfflineCdnAssetHandler(
                 """^(?!.*/examples/jsm?/)(?:(?:.*/)?three(?:\.(?:module|core|umd|global|browser))?(?:\.min)?\.(?:m?js|cjs)(?:[?#].*)?$|https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh|cdn\.skypack\.dev)/three(?:@[^/?#]+)?(?:/(?:\+esm|build/three[^/?#]*)?)?(?:[?#].*)?$|https?://cdnjs\.cloudflare\.com/ajax/libs/three\.js/[^/?#]+/three(?:\.(?:module|core|umd|global|browser))?(?:\.min)?\.(?:m?js|cjs)(?:[?#].*)?$)""",
                 RegexOption.IGNORE_CASE
             ) to "vendor/three.min.js",
-            Regex("""anime(?:\.min)?\.m?js""", RegexOption.IGNORE_CASE) to "vendor/anime.min.js",
-            Regex("""lottie(?:\.min)?\.m?js""", RegexOption.IGNORE_CASE) to "vendor/lottie.min.js",
-            Regex("""hyper-shaders\.js""", RegexOption.IGNORE_CASE) to "vendor/hyper-shaders.js",
+            Regex("""(?:^|/)anime(?:\.min)?\.m?js(?:[?#]|$)|^https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh|cdn\.skypack\.dev)/animejs(?:@[^/?#]+)?(?:/[^?#]*)?(?:[?#]|$)""", RegexOption.IGNORE_CASE) to "vendor/anime.min.js",
+            Regex("""(?:^|/)lottie(?:\.min)?\.m?js(?:[?#]|$)""", RegexOption.IGNORE_CASE) to "vendor/lottie.min.js",
+            Regex("""(?:^|/)hyper-shaders\.js(?:[?#]|$)""", RegexOption.IGNORE_CASE) to "vendor/hyper-shaders.js",
             Regex("""fonts\.googleapis\.com""", RegexOption.IGNORE_CASE) to "vendor/offline-fonts.css"
         )
 
@@ -56,8 +51,9 @@ class OfflineCdnAssetHandler(
         private val DEFER_ATTR_RE = Regex("""\s*\bdefer\b(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", RegexOption.IGNORE_CASE)
         private val ASYNC_ATTR_RE = Regex("""\s*\basync\b(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", RegexOption.IGNORE_CASE)
         private val MODULE_TYPE_ATTR_RE = Regex("""\s*\btype\s*=\s*(?:"module"|'module'|module\b)""", RegexOption.IGNORE_CASE)
-        private val HEAD_OPEN_TAG_RE = Regex("""<head([^>]*)>""", RegexOption.IGNORE_CASE)
-        private val HTML_OPEN_TAG_RE = Regex("""<html([^>]*)>""", RegexOption.IGNORE_CASE)
+        private val HTML_COMMENT_RE = Regex("""<!--[\s\S]*?-->""")
+        private val HEAD_OPEN_TAG_RE = Regex("""<head(?=[\s>])([^>]*)>""", RegexOption.IGNORE_CASE)
+        private val HTML_OPEN_TAG_RE = Regex("""<html(?=[\s>])([^>]*)>""", RegexOption.IGNORE_CASE)
         private val THREE_SCRIPT_PRESENT_RE = Regex("""<script\b[^>]*\bsrc\s*=\s*["'][^"']*three\.min\.js(?:[?#][^"']*)?["']""", RegexOption.IGNORE_CASE)
         private val GSAP_SCRIPT_PRESENT_RE = Regex("""<script\b[^>]*\bsrc\s*=\s*["'][^"']*gsap\.min\.js(?:[?#][^"']*)?["']""", RegexOption.IGNORE_CASE)
         private val THREE_USAGE_RE = Regex("""\bTHREE\b""")
@@ -73,7 +69,7 @@ class OfflineCdnAssetHandler(
                 val srcVal = m.groupValues[3]
                 val after = m.groupValues[4]
                 val mappedAsset = matchOfflineVendorAsset(srcVal)
-                if (mappedAsset != "vendor/three.min.js" && mappedAsset != "vendor/gsap.min.js") {
+                if (mappedAsset == null || !mappedAsset.endsWith(".js")) {
                     m.value
                 } else {
                     val fileName = mappedAsset.removePrefix("vendor/")
@@ -118,17 +114,28 @@ class OfflineCdnAssetHandler(
                 }
             }
 
-            val headMatch = HEAD_OPEN_TAG_RE.find(html)
+            val headMatch = findFirstTagOutsideComments(html, HEAD_OPEN_TAG_RE)
             if (headMatch != null) {
                 val insertPos = headMatch.range.last + 1
                 return html.substring(0, insertPos) + "\n" + injection + html.substring(insertPos)
             }
-            val htmlMatch = HTML_OPEN_TAG_RE.find(html)
+            val htmlMatch = findFirstTagOutsideComments(html, HTML_OPEN_TAG_RE)
             if (htmlMatch != null) {
                 val insertPos = htmlMatch.range.last + 1
                 return html.substring(0, insertPos) + "\n<head>\n" + injection + "\n</head>" + html.substring(insertPos)
             }
             return "<!doctype html><html><head>\n$injection\n</head><body>$html</body></html>"
+        }
+
+        private fun findFirstTagOutsideComments(html: String, tagRegex: Regex): MatchResult? {
+            val commentRanges = HTML_COMMENT_RE.findAll(html).map { it.range }.toList()
+            for (m in tagRegex.findAll(html)) {
+                val pos = m.range.first
+                if (commentRanges.none { pos in it }) {
+                    return m
+                }
+            }
+            return null
         }
 
         @JvmStatic
@@ -175,8 +182,17 @@ class OfflineCdnAssetHandler(
         }
     }
 
+    private fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        403,
+        "Forbidden",
+        emptyMap(),
+        ByteArrayInputStream(ByteArray(0))
+    )
+
     fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
-        val url = request.url ?: return null
+        val url = request.url ?: return forbiddenResponse()
         val urlStr = url.toString()
 
         // 1. Virtual composition entry point
@@ -192,33 +208,34 @@ class OfflineCdnAssetHandler(
 
         // 2. Mounted local media aliases under /media/<alias>
         if (url.host == "appassets.androidplatform.net" && url.path?.startsWith("/media/") == true) {
-            val rawAlias = URLDecoder.decode(url.path!!.removePrefix("/media/"), "UTF-8")
+            val rawAlias = url.path!!.removePrefix("/media/")
             val candidates = listOf("./$rawAlias", rawAlias)
             for (c in candidates) {
                 val targetUriStr = mediaAliasUriMap[c]
                 if (!targetUriStr.isNullOrBlank()) {
-                    return openLocalUriResponse(targetUriStr, rawAlias)
+                    return openLocalUriResponse(targetUriStr, rawAlias) ?: forbiddenResponse()
                 }
             }
+            return forbiddenResponse()
         }
 
-        // 3. Local vendor assets via WebViewAssetLoader
+        // 3. Local vendor assets loaded strictly from APK assets
         if (url.host == "appassets.androidplatform.net" && url.path?.startsWith("/vendor/") == true) {
             val relPath = url.path!!.removePrefix("/")
             if (!isSafeAssetPath(relPath)) {
                 Log.w("HyperDroidAssets", "Blocked unsafe vendor asset path: $relPath")
-                return null
+                return forbiddenResponse()
             }
-            return openApkAssetResponse(relPath) ?: assetLoader.shouldInterceptRequest(url)
+            return openApkAssetResponse(relPath) ?: forbiddenResponse()
         }
 
         // 4. Intercept external CDN script/style URLs cleanly offline
         val mappedVendor = matchOfflineVendorAsset(urlStr)
         if (mappedVendor != null) {
-            return openApkAssetResponse(mappedVendor)
+            return openApkAssetResponse(mappedVendor) ?: forbiddenResponse()
         }
 
-        return assetLoader.shouldInterceptRequest(url)
+        return forbiddenResponse()
     }
 
     private fun openApkAssetResponse(assetPath: String): WebResourceResponse? {
@@ -231,7 +248,7 @@ class OfflineCdnAssetHandler(
                 context.assets.open("public/$assetPath")
             }
             val resp = WebResourceResponse(guessMimeType(assetPath), "UTF-8", stream)
-            resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+            resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to APP_ORIGIN)
             resp
         } catch (ex: Exception) {
             Log.w("HyperDroidAssets", "Failed to open APK asset $assetPath: ${ex.message}")
@@ -253,7 +270,7 @@ class OfflineCdnAssetHandler(
             val stream = context.contentResolver.openInputStream(parsed) ?: return null
             val mime = context.contentResolver.getType(parsed) ?: guessMimeType(fileHint)
             val resp = WebResourceResponse(mime, "UTF-8", stream)
-            resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+            resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to APP_ORIGIN)
             resp
         } catch (ex: Exception) {
             Log.w("HyperDroidAssets", "Failed to open local media URI ($fileHint): ${ex.message}")

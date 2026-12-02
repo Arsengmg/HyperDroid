@@ -20,6 +20,7 @@ import java.nio.FloatBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 data class ColorGradeParams(
     val exposure: Float = 0f,
@@ -76,6 +77,8 @@ class GlDualLayerCompositor(
     private var bgTexId = 0
     private var accumFboId = 0
     private var accumTexId = 0
+    private var subframeFboId = 0
+    private var subframeTexId = 0
 
     lateinit var webSurfaceTexture: SurfaceTexture
         private set
@@ -87,6 +90,7 @@ class GlDualLayerCompositor(
     var bgSurface: Surface? = null
         private set
 
+    private val latchLock = Any()
     private val webFrameAvailable = AtomicBoolean(false)
     @Volatile
     private var webLatch: CountDownLatch? = null
@@ -198,8 +202,10 @@ class GlDualLayerCompositor(
         webSurfaceTexture = SurfaceTexture(webTexId).apply {
             setDefaultBufferSize(width, height)
             setOnFrameAvailableListener({
-                webFrameAvailable.set(true)
-                webLatch?.countDown()
+                synchronized(latchLock) {
+                    webFrameAvailable.set(true)
+                    webLatch?.countDown()
+                }
             }, cbHandler)
         }
         webSurface = Surface(webSurfaceTexture)
@@ -210,15 +216,17 @@ class GlDualLayerCompositor(
             bgSurfaceTexture = SurfaceTexture(bgTexId).apply {
                 setDefaultBufferSize(width, height)
                 setOnFrameAvailableListener({
-                    bgFrameAvailable.set(true)
-                    bgLatch?.countDown()
+                    synchronized(latchLock) {
+                        bgFrameAvailable.set(true)
+                        bgLatch?.countDown()
+                    }
                 }, cbHandler)
             }
             bgSurface = Surface(bgSurfaceTexture)
         }
     }
 
-    fun rebindEncoderSurface(newEncoderSurface: Surface) {
+    fun detachEncoderSurface() {
         if (eglDisplay == EGL14.EGL_NO_DISPLAY) return
         isContextCurrent = false
         EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
@@ -226,6 +234,11 @@ class GlDualLayerCompositor(
             EGL14.eglDestroySurface(eglDisplay, eglSurface)
             eglSurface = EGL14.EGL_NO_SURFACE
         }
+    }
+
+    fun rebindEncoderSurface(newEncoderSurface: Surface) {
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) return
+        detachEncoderSurface()
         currentEncoderSurface = newEncoderSurface
         createWindowSurface(newEncoderSurface)
         makeCurrent()
@@ -270,18 +283,26 @@ class GlDualLayerCompositor(
         }
     }
 
-    fun prepareWebLatch(): CountDownLatch {
+    fun prepareWebLatch(): CountDownLatch = synchronized(latchLock) {
         webFrameAvailable.set(false)
         val latch = CountDownLatch(1)
         webLatch = latch
-        return latch
+        latch
     }
 
-    fun prepareBgLatch(): CountDownLatch {
+    fun prepareBgLatch(): CountDownLatch = synchronized(latchLock) {
         bgFrameAvailable.set(false)
         val latch = CountDownLatch(1)
         bgLatch = latch
-        return latch
+        latch
+    }
+
+    private fun isNeutralGrade(grade: ColorGradeParams): Boolean {
+        return abs(grade.exposure) < 1e-4f &&
+            abs(grade.contrast - 1f) < 1e-4f &&
+            abs(grade.saturation - 1f) < 1e-4f &&
+            abs(grade.temperature) < 1e-4f &&
+            abs(grade.vignette) < 1e-4f
     }
 
     fun latchAndCompositeFrame(
@@ -292,6 +313,12 @@ class GlDualLayerCompositor(
         grade: ColorGradeParams = ColorGradeParams(),
         isFirstFrame: Boolean = false
     ) {
+        if (transparentOverlay && hasBgVideoLayer && !isNeutralGrade(grade)) {
+            accumulateSubframe(0, webWaitLatch, bgWaitLatch, transparentOverlay = true, isFirstFrame = isFirstFrame)
+            flushAccumulatorToEncoder(ptsNs, grade)
+            return
+        }
+
         makeCurrent()
         updateSurfaceTextures(webWaitLatch, bgWaitLatch, isFirstFrame)
 
@@ -332,19 +359,14 @@ class GlDualLayerCompositor(
         ensureAccumFbo()
         updateSurfaceTextures(webWaitLatch, bgWaitLatch, isFirstFrame)
 
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, accumFboId)
-        GLES20.glViewport(0, 0, width, height)
-
         if (subframeIndex == 0) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, accumFboId)
+            GLES20.glViewport(0, 0, width, height)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        }
 
-        val weight = 1f / (subframeIndex + 1).toFloat()
-        GLES20.glUseProgram(oesProgram)
-        applyGradeUniformsOes(neutralGrade)
-
-        if (subframeIndex == 0) {
+            GLES20.glUseProgram(oesProgram)
+            applyGradeUniformsOes(neutralGrade)
             if (hasBgVideoLayer && bgSurfaceTexture != null) {
                 GLES20.glDisable(GLES20.GL_BLEND)
                 drawOesQuad(bgTexId, bgTexMatrix, bgCropMatrix, 1f)
@@ -357,15 +379,39 @@ class GlDualLayerCompositor(
             }
             drawOesQuad(webTexId, webTexMatrix, identityMatrix, 1f)
             GLES20.glDisable(GLES20.GL_BLEND)
-        } else {
+            return
+        }
+
+        // Composite BG + premultiplied Web into scratch subframe FBO first, then blend uniformly into accumFboId
+        ensureSubframeFbo()
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, subframeFboId)
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        GLES20.glUseProgram(oesProgram)
+        applyGradeUniformsOes(neutralGrade)
+        if (hasBgVideoLayer && bgSurfaceTexture != null) {
+            GLES20.glDisable(GLES20.GL_BLEND)
+            drawOesQuad(bgTexId, bgTexMatrix, bgCropMatrix, 1f)
+        }
+        if (transparentOverlay && hasBgVideoLayer) {
             GLES20.glEnable(GLES20.GL_BLEND)
-            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            if (hasBgVideoLayer && bgSurfaceTexture != null) {
-                drawOesQuad(bgTexId, bgTexMatrix, bgCropMatrix, weight)
-            }
-            drawOesQuad(webTexId, webTexMatrix, identityMatrix, weight)
+            GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        } else {
             GLES20.glDisable(GLES20.GL_BLEND)
         }
+        drawOesQuad(webTexId, webTexMatrix, identityMatrix, 1f)
+        GLES20.glDisable(GLES20.GL_BLEND)
+
+        val weight = 1f / (subframeIndex + 1).toFloat()
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, accumFboId)
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendColor(0f, 0f, 0f, weight)
+        GLES20.glBlendFunc(GLES20.GL_CONSTANT_ALPHA, GLES20.GL_ONE_MINUS_CONSTANT_ALPHA)
+        drawTex2dQuad(subframeTexId, neutralGrade)
+        GLES20.glDisable(GLES20.GL_BLEND)
     }
 
     fun flushAccumulatorToEncoder(ptsNs: Long, grade: ColorGradeParams) {
@@ -374,6 +420,13 @@ class GlDualLayerCompositor(
         GLES20.glViewport(0, 0, width, height)
         GLES20.glDisable(GLES20.GL_BLEND)
 
+        drawTex2dQuad(accumTexId, grade)
+
+        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    private fun drawTex2dQuad(textureId: Int, grade: ColorGradeParams) {
         GLES20.glUseProgram(tex2dProgram)
         GLES20.glUniform1f(tex2dExposureLoc, grade.exposure)
         GLES20.glUniform1f(tex2dContrastLoc, grade.contrast)
@@ -382,7 +435,7 @@ class GlDualLayerCompositor(
         GLES20.glUniform1f(tex2dVignetteLoc, grade.vignette)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, accumTexId)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
         GLES20.glUniform1i(tex2dSamplerLoc, 0)
 
         quadVertices.position(0)
@@ -397,9 +450,6 @@ class GlDualLayerCompositor(
 
         GLES20.glDisableVertexAttribArray(tex2dPosLoc)
         GLES20.glDisableVertexAttribArray(tex2dTexLoc)
-
-        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
     }
 
     private fun updateSurfaceTextures(
@@ -407,7 +457,7 @@ class GlDualLayerCompositor(
         bgWaitLatch: CountDownLatch?,
         isFirstFrame: Boolean
     ) {
-        val webTimeoutMs = if (isFirstFrame) 1_500L else 40L
+        val webTimeoutMs = if (isFirstFrame) 1_500L else 300L
         if (webWaitLatch != null && !webFrameAvailable.get()) {
             webWaitLatch.await(webTimeoutMs, TimeUnit.MILLISECONDS)
         }
@@ -434,25 +484,39 @@ class GlDualLayerCompositor(
         }
     }
 
-    private fun ensureAccumFbo() {
-        if (accumFboId != 0) return
+    private fun createOffscreenFboPair(): Pair<Int, Int> {
         val fbos = IntArray(1)
         val texs = IntArray(1)
         GLES20.glGenFramebuffers(1, fbos, 0)
         GLES20.glGenTextures(1, texs, 0)
-        accumFboId = fbos[0]
-        accumTexId = texs[0]
+        val fboId = fbos[0]
+        val texId = texs[0]
 
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, accumTexId)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, accumFboId)
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, accumTexId, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texId, 0)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        return fboId to texId
+    }
+
+    private fun ensureAccumFbo() {
+        if (accumFboId != 0) return
+        val (fbo, tex) = createOffscreenFboPair()
+        accumFboId = fbo
+        accumTexId = tex
+    }
+
+    private fun ensureSubframeFbo() {
+        if (subframeFboId != 0) return
+        val (fbo, tex) = createOffscreenFboPair()
+        subframeFboId = fbo
+        subframeTexId = tex
     }
 
     private fun applyGradeUniformsOes(grade: ColorGradeParams) {
@@ -531,6 +595,8 @@ class GlDualLayerCompositor(
         try { if (tex2dProgram != 0) GLES20.glDeleteProgram(tex2dProgram) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteProgram 2d warning: ${ex.message}") }
         try { if (accumFboId != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(accumFboId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteFbo warning: ${ex.message}") }
         try { if (accumTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(accumTexId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteTex warning: ${ex.message}") }
+        try { if (subframeFboId != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(subframeFboId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteSubFbo warning: ${ex.message}") }
+        try { if (subframeTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(subframeTexId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteSubTex warning: ${ex.message}") }
         try { if (webTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(webTexId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteWebTex warning: ${ex.message}") }
         try { if (bgTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(bgTexId), 0) } catch (ex: Exception) { Log.w("HyperDroidGL", "deleteBgTex warning: ${ex.message}") }
         try { if (::webSurface.isInitialized) webSurface.release() } catch (ex: Exception) { Log.w("HyperDroidGL", "webSurface release warning: ${ex.message}") }

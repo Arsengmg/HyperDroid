@@ -34,6 +34,29 @@ class AdpfSessionHandle(private val rawSession: Any?) : AutoCloseable {
 
 object ThermalGovernor {
 
+    private const val HEADROOM_CACHE_TTL_MS = 10_000L
+    private val headroomLock = Any()
+    @Volatile private var lastHeadroomFetchMs: Long = 0L
+    @Volatile private var cachedHeadroom: Float = Float.NaN
+
+    private fun statusCodeToLabel(status: Int): String = when (status) {
+        PowerManager.THERMAL_STATUS_NONE -> "NOMINAL"
+        PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+        PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+        PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+        PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+        PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+        PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+        else -> "UNKNOWN"
+    }
+
+    private fun batteryTempToLabel(tempC: Float): String = when {
+        tempC >= 46f -> "SEVERE"
+        tempC >= 41f -> "MODERATE"
+        tempC >= 37f -> "LIGHT"
+        else -> "NOMINAL"
+    }
+
     @JvmStatic
     fun delayForThermalLevel(statusLevel: Int): Long {
         return when {
@@ -73,24 +96,9 @@ object ThermalGovernor {
     fun getThermalLabel(context: Context): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            return when (pm.currentThermalStatus) {
-                PowerManager.THERMAL_STATUS_NONE -> "NOMINAL"
-                PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
-                PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
-                PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
-                PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
-                PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
-                PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
-                else -> "UNKNOWN"
-            }
+            return statusCodeToLabel(pm.currentThermalStatus)
         }
-        val tempC = getBatteryTempCelsius(context)
-        return when {
-            tempC >= 46f -> "SEVERE"
-            tempC >= 41f -> "MODERATE"
-            tempC >= 37f -> "LIGHT"
-            else -> "NOMINAL"
-        }
+        return batteryTempToLabel(getBatteryTempCelsius(context))
     }
 
     fun getAdaptiveCooldownMs(context: Context): Pair<String, Long> {
@@ -98,16 +106,23 @@ object ThermalGovernor {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             val st = pm.currentThermalStatus
             val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                try {
-                    pm.getThermalHeadroom(10)
-                } catch (ex: Exception) {
-                    Log.w("HyperDroidThermal", "getThermalHeadroom unavailable: ${ex.message}")
-                    Float.NaN
+                synchronized(headroomLock) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastHeadroomFetchMs >= HEADROOM_CACHE_TTL_MS) {
+                        cachedHeadroom = try {
+                            pm.getThermalHeadroom(10)
+                        } catch (ex: Exception) {
+                            Log.w("HyperDroidThermal", "getThermalHeadroom unavailable: ${ex.message}")
+                            Float.NaN
+                        }
+                        lastHeadroomFetchMs = now
+                    }
+                    cachedHeadroom
                 }
             } else {
                 Float.NaN
             }
-            return getThermalLabel(context) to delayForThermalHeadroom(headroom, st)
+            return statusCodeToLabel(st) to delayForThermalHeadroom(headroom, st)
         }
         val tempC = getBatteryTempCelsius(context)
         val level = when {
@@ -116,7 +131,7 @@ object ThermalGovernor {
             tempC >= 39f -> 2
             else -> 0
         }
-        return getThermalLabel(context) to delayForThermalLevel(level)
+        return batteryTempToLabel(tempC) to delayForThermalLevel(level)
     }
 
     fun openRenderHintSession(context: Context, targetWorkDurationNs: Long): AdpfSessionHandle? {

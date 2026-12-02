@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import androidx.core.content.FileProvider
 import java.io.File
 import java.nio.ByteBuffer
 
@@ -70,34 +71,9 @@ object LosslessSegmentStitcher {
         if (videoFormat == null) error("Segment 0 contains no video track")
 
         var audioExt: MediaExtractor? = null
-        var audioFormat: MediaFormat? = null
-        if (audioM4aFile != null && audioM4aFile.exists() && audioM4aFile.length() > 0) {
-            audioExt = MediaExtractor()
-            audioExt.setDataSource(audioM4aFile.absolutePath)
-            for (i in 0 until audioExt.trackCount) {
-                val fmt = audioExt.getTrackFormat(i)
-                if ((fmt.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) {
-                    audioExt.selectTrack(i)
-                    audioFormat = fmt
-                    break
-                }
-            }
-            if (audioFormat == null) {
-                audioExt.release()
-                error("Encoded audio file contains no audio track: ${audioM4aFile.name}")
-            }
-            if (audioExt.sampleTime < 0L) {
-                Log.w("HyperDroidStitcher", "Audio file ${audioM4aFile.name} has zero samples; muxing video-only MP4.")
-                audioExt.release()
-                audioExt = null
-                audioFormat = null
-            }
-        }
-
         var muxer: MediaMuxer? = null
         var muxerStarted = false
 
-        val buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024)
         val info = MediaCodec.BufferInfo()
         val frameDurUs = computeFrameDurationUs(fps)
         var lastVideoPtsUs = -1L
@@ -107,6 +83,43 @@ object LosslessSegmentStitcher {
         var audioTrackIdx = -1
 
         try {
+            var audioFormat: MediaFormat? = null
+            if (audioM4aFile != null && audioM4aFile.exists() && audioM4aFile.length() > 0) {
+                val activeAudioExt = MediaExtractor()
+                audioExt = activeAudioExt
+                activeAudioExt.setDataSource(audioM4aFile.absolutePath)
+                for (i in 0 until activeAudioExt.trackCount) {
+                    val fmt = activeAudioExt.getTrackFormat(i)
+                    if ((fmt.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) {
+                        activeAudioExt.selectTrack(i)
+                        audioFormat = fmt
+                        break
+                    }
+                }
+                if (audioFormat == null) {
+                    error("Encoded audio file contains no audio track: ${audioM4aFile.name}")
+                }
+                if (activeAudioExt.sampleTime < 0L) {
+                    Log.w("HyperDroidStitcher", "Audio file ${audioM4aFile.name} has zero samples; muxing video-only MP4.")
+                    activeAudioExt.release()
+                    audioExt = null
+                    audioFormat = null
+                }
+            }
+
+            val videoMax = if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                0
+            }
+            val audioMax = if (audioFormat != null && audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                0
+            }
+            val initialCapacity = maxOf(4 * 1024 * 1024, videoMax, audioMax)
+            val bufferHolder = arrayOf(ByteBuffer.allocateDirect(initialCapacity))
+
             val activeMuxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
                 setOrientationHint(0)
             }
@@ -135,9 +148,9 @@ object LosslessSegmentStitcher {
                     var segmentOffsetUs = 0L
 
                     while (true) {
-                        buffer.clear()
-                        val sampleSize = ext.readSampleData(buffer, 0)
+                        val sampleSize = readSampleWithGrow(ext, bufferHolder)
                         if (sampleSize < 0) break
+                        val buffer = bufferHolder[0]
                         val rawPts = ext.sampleTime
                         if (firstSamplePtsUs == null) {
                             firstSamplePtsUs = rawPts
@@ -150,7 +163,7 @@ object LosslessSegmentStitcher {
                         val pts = maxOf(lastVideoPtsUs + 1L, rawPts + segmentOffsetUs)
                         lastVideoPtsUs = pts
                         totalVideoSamples++
-                        info.set(0, sampleSize, pts, ext.sampleFlags)
+                        info.set(0, sampleSize, pts, mapExtractorFlags(ext.sampleFlags))
                         activeMuxer.writeSampleData(videoTrackIdx, buffer, info)
                         ext.advance()
                     }
@@ -159,17 +172,18 @@ object LosslessSegmentStitcher {
                 }
             }
 
-            if (audioExt != null && audioTrackIdx >= 0) {
+            val activeAudioExt = audioExt
+            if (activeAudioExt != null && audioTrackIdx >= 0) {
                 val maxVideoEndUs = maxOf(
                     computeAudioTrimLimitUs(totalVideoSamples, fps),
                     lastVideoPtsUs + frameDurUs
                 )
                 var audioFirstPtsUs: Long? = null
                 while (true) {
-                    buffer.clear()
-                    val sampleSize = audioExt.readSampleData(buffer, 0)
+                    val sampleSize = readSampleWithGrow(activeAudioExt, bufferHolder)
                     if (sampleSize < 0) break
-                    val rawPts = audioExt.sampleTime
+                    val buffer = bufferHolder[0]
+                    val rawPts = activeAudioExt.sampleTime
                     if (audioFirstPtsUs == null) {
                         audioFirstPtsUs = maxOf(0L, rawPts)
                     }
@@ -180,9 +194,9 @@ object LosslessSegmentStitcher {
                     if (pts <= lastAudioPtsUs) pts = lastAudioPtsUs + 1L
                     lastAudioPtsUs = pts
                     totalAudioSamples++
-                    info.set(0, sampleSize, pts, audioExt.sampleFlags)
+                    info.set(0, sampleSize, pts, mapExtractorFlags(activeAudioExt.sampleFlags))
                     activeMuxer.writeSampleData(audioTrackIdx, buffer, info)
-                    audioExt.advance()
+                    activeAudioExt.advance()
                 }
             }
         } finally {
@@ -268,18 +282,78 @@ object LosslessSegmentStitcher {
                 throw t
             }
         } else {
-            val moviesDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                "HyperDroid"
-            )
-            if (!moviesDir.exists()) moviesDir.mkdirs()
-            val target = File(moviesDir, safeName)
-            stagedMp4.copyTo(target, overwrite = true)
-            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("video/mp4"), null)
-            return GalleryCommitResult(
-                contentUri = Uri.fromFile(target).toString(),
-                displayPath = target.absolutePath
-            )
+            return try {
+                val moviesDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                    "HyperDroid"
+                )
+                if (!moviesDir.exists() && !moviesDir.mkdirs() && !moviesDir.exists()) {
+                    throw java.io.IOException("Public Movies directory unavailable")
+                }
+                val target = File(moviesDir, safeName)
+                stagedMp4.copyTo(target, overwrite = true)
+                MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("video/mp4"), null)
+                @Suppress("DEPRECATION")
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.TITLE, safeName)
+                    put(MediaStore.Video.Media.DISPLAY_NAME, safeName)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.DATA, target.absolutePath)
+                }
+                val inserted = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw java.io.IOException("MediaStore insert returned null")
+                GalleryCommitResult(
+                    contentUri = inserted.toString(),
+                    displayPath = target.absolutePath
+                )
+            } catch (ex: Exception) {
+                Log.w("HyperDroidStitcher", "Legacy public commit fell back to app-external Movies: ${ex.message}")
+                val appMovies = File(
+                    context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir,
+                    "HyperDroid"
+                )
+                if (!appMovies.exists()) appMovies.mkdirs()
+                val target = File(appMovies, safeName)
+                stagedMp4.copyTo(target, overwrite = true)
+                val providerUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    target
+                )
+                GalleryCommitResult(
+                    contentUri = providerUri.toString(),
+                    displayPath = target.absolutePath
+                )
+            }
+        }
+    }
+
+    private fun mapExtractorFlags(extractorFlags: Int): Int {
+        var codecFlags = 0
+        if ((extractorFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+            codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+        }
+        return codecFlags
+    }
+
+    private fun readSampleWithGrow(ext: MediaExtractor, bufHolder: Array<ByteBuffer>): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val needed = ext.sampleSize
+            if (needed > bufHolder[0].capacity() && needed <= 64L * 1024L * 1024L) {
+                bufHolder[0] = ByteBuffer.allocateDirect(maxOf(needed.toInt(), bufHolder[0].capacity() * 2))
+            }
+        }
+        while (true) {
+            val buf = bufHolder[0]
+            buf.clear()
+            return try {
+                ext.readSampleData(buf, 0)
+            } catch (ex: IllegalArgumentException) {
+                val nextCap = buf.capacity() * 2
+                if (nextCap > 64 * 1024 * 1024) throw ex
+                bufHolder[0] = ByteBuffer.allocateDirect(nextCap)
+                continue
+            }
         }
     }
 }
