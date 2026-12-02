@@ -42,7 +42,7 @@ export const WifiPushModal: React.FC = () => {
   async function copyCommand() {
     try {
       await copyTextSafe(curlCmd);
-      setStatusBanner({ kind: 'info', text: 'Copied Wi-Fi/ADB push command.' });
+      setStatusBanner({ kind: 'info', text: 'Perintah push Wi-Fi/ADB disalin.' });
     } catch (err) {
       setStatusBanner({ kind: 'error', text: `Gagal menyalin perintah: ${err instanceof Error ? err.message : String(err)}` });
     }
@@ -60,19 +60,19 @@ export const WifiPushModal: React.FC = () => {
       >
         <div className="panel-bar">
           <h2 id="wifi-modal-title" className="panel-heading">
-            Wi-Fi &amp; ADB Direct Push Receiver
+            Penerima Wi-Fi &amp; ADB Push
           </h2>
-          <button type="button" className="btn" onClick={() => setOpen(false)}>
-            Close (Esc)
+          <button type="button" className="btn" style={{ minHeight: '44px' }} onClick={() => setOpen(false)}>
+            Tutup (Esc)
           </button>
         </div>
 
         <div className="modal-body">
           <div className="kv-grid">
             <div className="kv-cell">
-              <div className="kv-label">Receiver Status</div>
+              <div className="kv-label">Status Penerima</div>
               <div className="kv-value" style={{ color: wifiState.running ? 'var(--signal-pass)' : 'var(--text-muted)' }}>
-                {wifiState.running ? 'LISTENING' : 'STOPPED'}
+                {wifiState.running ? 'AKTIF' : 'MATI'}
               </div>
             </div>
             <div className="kv-cell">
@@ -80,14 +80,14 @@ export const WifiPushModal: React.FC = () => {
               <div className="kv-value tabular">{wifiState.port}</div>
             </div>
             <div className="kv-cell">
-              <div className="kv-label">Session Token</div>
-              <div className="kv-value tabular">{wifiState.token || 'N/A'}</div>
+              <div className="kv-label">Token Sesi</div>
+              <div className="kv-value tabular">{wifiState.token || 'Belum aktif'}</div>
             </div>
           </div>
 
           {!isAndroidNative() && (
             <div className="badge warn">
-              WEB PREVIEW: Server socket HTTP lokal berjalan di dalam APK Android pada port 8765.
+              MODE WEB: Server socket HTTP lokal berjalan di dalam APK Android pada port 8765.
             </div>
           )}
 
@@ -98,7 +98,7 @@ export const WifiPushModal: React.FC = () => {
               disabled={wifiState.running}
               onChange={(e) => setAllowLan(e.target.checked)}
             />
-            <span>Izinkan koneksi LAN Wi-Fi (jika tidak dicentang, hanya ADB/localhost 127.0.0.1 — disarankan)</span>
+            <span>Izinkan koneksi LAN Wi-Fi (jika tidak dicentang, hanya ADB/localhost 127.0.0.1 &bull; disarankan)</span>
           </label>
           {allowLan && (
             <div className="badge warn" style={{ whiteSpace: 'normal' }}>
@@ -114,7 +114,7 @@ export const WifiPushModal: React.FC = () => {
 
           <div className="field-group">
             <label htmlFor="wifi-curl-cmd" className="field-label">
-              Agent Push Command (LAN or adb reverse tcp:8765 tcp:8765)
+              Perintah Push Agent (LAN atau adb reverse tcp:8765 tcp:8765)
             </label>
             <textarea
               id="wifi-curl-cmd"
@@ -126,7 +126,7 @@ export const WifiPushModal: React.FC = () => {
 
           {wifiState.lastReceivedName && (
             <div className="kv-cell">
-              <div className="kv-label">Last Received Project</div>
+              <div className="kv-label">Proyek Terakhir Diterima</div>
               <div style={{ fontSize: '12px', marginTop: '4px' }}>
                 {wifiState.lastReceivedName}
               </div>
@@ -135,16 +135,16 @@ export const WifiPushModal: React.FC = () => {
         </div>
 
         <div className="modal-footer">
-          <button type="button" className="btn" onClick={copyCommand}>
-            Copy cURL
+          <button type="button" className="btn btn-cta" onClick={copyCommand}>
+            Salin cURL
           </button>
           <button
             type="button"
-            className={`btn ${wifiState.running ? 'btn-danger' : 'btn-primary'}`}
+            className={`btn btn-cta ${wifiState.running ? 'btn-danger' : 'btn-primary'}`}
             onClick={handleToggleServer}
             disabled={busy || !isAndroidNative()}
           >
-            {wifiState.running ? 'Stop Server' : 'Start Receiver'}
+            {wifiState.running ? 'Matikan Server' : 'Nyalakan Penerima'}
           </button>
         </div>
       </div>

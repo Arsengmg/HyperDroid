@@ -339,38 +339,39 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
   },
   {
     id: 'blk-glsl-three',
-    name: '3D Torus Knot (Three.js)',
+    name: '3D Kinetic Gyro Core (Three.js)',
     category: 'Shaders',
-    description: 'Three.js 3D mesh with GLSL fragment shader and frosted HUD card.',
-    clipSnippet: `<div id="clip-lower-third" class="clip" data-start="0.50" data-duration="5.00" data-track-index="1" data-track-kind="graphics" style="position:absolute;left:6%;bottom:8%;padding:16px 22px;background:rgba(26,25,24,0.85);border-left:4px solid #2BD496;color:#F4F3F0;">LOWER THIRD</div>`,
+    description: 'Articulated 3-axis gimbal gyroscope & Fresnel GLSL core with 3-point studio lighting.',
+    clipSnippet: `<div id="clip-lower-third" class="clip" data-start="0.50" data-duration="5.00" data-track-index="1" data-track-kind="graphics" style="position:absolute;left:6%;bottom:8%;padding:16px 22px;background:rgba(14,20,27,0.92);border-left:4px solid #4edea3;color:#dde3ed;">LOWER THIRD</div>`,
     projectTemplate: {
       id: 'tpl-glsl-three',
-      name: '3D Torus Knot + GLSL (Three.js)',
+      name: '3D Kinetic Gyro Core (Three.js)',
       updatedAt: 1730000001500,
       codeMode: 'single-html',
       singleHtml: `<!doctype html>
-<html lang="en">
+<html lang="id">
 <head>
   <meta charset="UTF-8" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { width: 100%; height: 100%; overflow: hidden; background: #111110; font-family: 'Inter', sans-serif; color: #F4F3F0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #090f15; font-family: 'Inter', sans-serif; color: #dde3ed; }
     canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
     .hud {
-      position: fixed; left: 5vw; bottom: 6vh; padding: 2.2vh 2.8vw;
-      background: rgba(26, 25, 24, 0.88);
-      border: 1px solid rgba(43, 212, 150, 0.65);
+      position: fixed; left: 5vw; bottom: 5.5vh; padding: 1.8vh 2.4vw;
+      background: rgba(14, 20, 27, 0.9);
+      border: 1px solid rgba(78, 222, 163, 0.45);
+      border-left: 4px solid #4edea3;
       border-radius: 8px;
-      max-width: 72vw;
+      max-width: 78vw;
     }
-    .hud-k { font-family: 'IBM Plex Mono', monospace; font-size: 1.8vh; color: #2BD496; letter-spacing: 0.14em; margin-bottom: 0.8vh; }
-    .hud-v { font-size: 3.6vh; font-weight: 700; }
+    .hud-k { font-family: 'JetBrains Mono', monospace; font-size: 1.65vh; color: #4cd7f6; letter-spacing: 0.12em; margin-bottom: 0.6vh; }
+    .hud-v { font-size: 3.4vh; font-weight: 700; color: #dde3ed; }
   </style>
 </head>
 <body data-composition-id="main" data-duration="10" data-fps="30">
   <div id="clip-hud-three" class="clip hud" data-start="0.00" data-duration="10.00" data-track-index="1" data-track-kind="graphics">
-    <div class="hud-k">GPU VIRTUAL DISPLAY + GLSL</div>
+    <div class="hud-k" id="gyro-tele">3-AXIS GYRO CORE &bull; 000&deg;</div>
     <div class="hud-v" id="title-hud" data-var-text="title">{{title}}</div>
   </div>
   <script>
@@ -380,30 +381,149 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
         return;
       }
       var THREE = window.THREE;
-      var scene = new THREE.Scene();
-      var camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
-      camera.position.z = 3.2;
+      var w = Math.max(16, window.innerWidth);
+      var h = Math.max(16, window.innerHeight);
 
-      var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
-      renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.setPixelRatio(1);
+      var scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x090f15);
+
+      var camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 60);
+      camera.position.set(0.35, 0.42, 3.85);
+      camera.lookAt(0, -0.06, 0);
+
+      var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+      renderer.setClearColor(0x090f15, 1);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(w, h);
       document.body.insertBefore(renderer.domElement, document.body.firstChild);
 
-      var uniforms = { u_time: { value: 0 } };
-      var mat = new THREE.ShaderMaterial({
-        uniforms: uniforms,
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-        fragmentShader: 'uniform float u_time; varying vec2 vUv; void main(){ vec2 p = vUv * 2.0 - 1.0; float d = length(p); float w = 0.5 + 0.5 * sin(d * 10.0 - u_time * 3.0); vec3 col = mix(vec3(0.07,0.08,0.07), vec3(0.17,0.83,0.59), smoothstep(0.55, 0.98, w) * (1.0 - d * 0.55)); gl_FragColor = vec4(col, 1.0); }'
+      // 3-point studio lighting + internal core bounce
+      scene.add(new THREE.HemisphereLight(0xdde3ed, 0x090f15, 0.55));
+      var keyLight = new THREE.DirectionalLight(0xf1f5f9, 1.55);
+      keyLight.position.set(3.5, 4.5, 3.2);
+      scene.add(keyLight);
+
+      var rimLight = new THREE.DirectionalLight(0x4cd7f6, 1.4);
+      rimLight.position.set(-3.8, 1.8, -3.4);
+      scene.add(rimLight);
+
+      var fillLight = new THREE.DirectionalLight(0x94a3b8, 0.5);
+      fillLight.position.set(-2.4, -1.6, 2.4);
+      scene.add(fillLight);
+
+      var darkTitanium = new THREE.MeshStandardMaterial({ color: 0x2a313a, metalness: 0.85, roughness: 0.28 });
+      var slateMetal = new THREE.MeshStandardMaterial({ color: 0x1a222b, metalness: 0.78, roughness: 0.34 });
+      var cyanAlloy = new THREE.MeshStandardMaterial({ color: 0x1e3542, metalness: 0.82, roughness: 0.22 });
+      var emeraldTrim = new THREE.MeshStandardMaterial({ color: 0x4edea3, metalness: 0.4, roughness: 0.25, emissive: 0x0d5c3e, emissiveIntensity: 0.45 });
+
+      // Grounded pedestal + twin cradle stanchions supporting outer X-axis trunnions
+      var rigRoot = new THREE.Group();
+      scene.add(rigRoot);
+
+      var baseDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.08, 0.14, 48), slateMetal);
+      baseDisc.position.y = -1.32;
+      rigRoot.add(baseDisc);
+
+      var baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.018, 12, 64), emeraldTrim);
+      baseRing.rotation.x = Math.PI / 2;
+      baseRing.position.y = -1.25;
+      rigRoot.add(baseRing);
+
+      [-1, 1].forEach(function (side) {
+        var pillar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.28, 0.14), darkTitanium);
+        pillar.position.set(side * 1.18, -0.64, 0);
+        rigRoot.add(pillar);
+
+        var foot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.24), slateMetal);
+        foot.position.set(side * 1.08, -1.24, 0);
+        rigRoot.add(foot);
+
+        var trunnion = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.16, 16), emeraldTrim);
+        trunnion.rotation.z = Math.PI / 2;
+        trunnion.position.set(side * 1.13, 0, 0);
+        rigRoot.add(trunnion);
       });
-      var mesh = new THREE.Mesh(new THREE.TorusKnotGeometry(0.85, 0.24, 128, 24), mat);
-      scene.add(mesh);
+
+      // Articulated gimbal chain: outerGroup (X) -> midGroup (Y) -> innerGroup (X) -> core
+      var outerGroup = new THREE.Group();
+      rigRoot.add(outerGroup);
+      outerGroup.add(new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.046, 20, 72), darkTitanium));
+
+      [-1, 1].forEach(function (s) {
+        var yPin = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.22, 14), cyanAlloy);
+        yPin.position.set(0, s * 0.95, 0);
+        outerGroup.add(yPin);
+      });
+
+      var midGroup = new THREE.Group();
+      outerGroup.add(midGroup);
+      midGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.04, 18, 64), slateMetal));
+
+      [-1, 1].forEach(function (s) {
+        var xPin = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.2, 14), emeraldTrim);
+        xPin.rotation.z = Math.PI / 2;
+        xPin.position.set(s * 0.74, 0, 0);
+        midGroup.add(xPin);
+      });
+
+      var innerGroup = new THREE.Group();
+      midGroup.add(innerGroup);
+      innerGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.034, 18, 56), cyanAlloy));
+
+      var coreLight = new THREE.PointLight(0x4edea3, 1.6, 4.5);
+      innerGroup.add(coreLight);
+
+      var uniforms = { u_time: { value: 0 } };
+      var coreMat = new THREE.ShaderMaterial({
+        uniforms: uniforms,
+        vertexShader: 'varying vec3 vNormal; varying vec3 vViewPos; void main(){ vNormal = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vViewPos = -mv.xyz; gl_Position = projectionMatrix * mv; }',
+        fragmentShader: 'uniform float u_time; varying vec3 vNormal; varying vec3 vViewPos; void main(){ vec3 N = normalize(vNormal); vec3 V = normalize(vViewPos); float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.2); float band = 0.5 + 0.5 * sin(N.y * 8.0 - u_time * 3.2); vec3 deep = vec3(0.04, 0.09, 0.12); vec3 phosphor = vec3(0.306, 0.871, 0.639); vec3 cyan = vec3(0.298, 0.843, 0.965); vec3 col = mix(deep, mix(phosphor, cyan, band), 0.28 + 0.72 * fresnel); gl_FragColor = vec4(col, 1.0); }'
+      });
+      var coreMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.34, 1), coreMat);
+      innerGroup.add(coreMesh);
+
+      var cageMat = new THREE.MeshBasicMaterial({ color: 0x4cd7f6, wireframe: true, transparent: true, opacity: 0.42 });
+      var cageMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.39, 0), cageMat);
+      innerGroup.add(cageMesh);
+
+      var teleEl = document.getElementById('gyro-tele');
+      var lastTimeSec = 0;
 
       function drawAt(tSec) {
+        lastTimeSec = tSec;
+        var twoPi = Math.PI * 2;
         uniforms.u_time.value = tSec;
-        mesh.rotation.x = tSec * 0.55;
-        mesh.rotation.y = tSec * 0.85;
+
+        outerGroup.rotation.x = 0.35 + Math.sin(tSec * twoPi * 0.1) * 0.55;
+        midGroup.rotation.y = tSec * twoPi * 0.2;
+        innerGroup.rotation.x = tSec * twoPi * 0.3;
+        coreMesh.rotation.y = -tSec * twoPi * 0.4;
+        cageMesh.rotation.y = tSec * twoPi * 0.2;
+
+        camera.position.set(
+          Math.sin(tSec * twoPi * 0.1) * 0.48,
+          0.38 + Math.cos(tSec * twoPi * 0.1) * 0.1,
+          3.85
+        );
+        camera.lookAt(0, -0.06, 0);
+
+        if (teleEl) {
+          var deg = Math.round(((midGroup.rotation.y * 180) / Math.PI) % 360);
+          var padded = String(deg < 0 ? deg + 360 : deg).padStart(3, '0');
+          teleEl.textContent = '3-AXIS GYRO CORE \u2022 ' + padded + '\u00b0';
+        }
         renderer.render(scene, camera);
       }
+
+      window.addEventListener('resize', function () {
+        var nw = Math.max(16, window.innerWidth);
+        var nh = Math.max(16, window.innerHeight);
+        camera.aspect = nw / nh;
+        camera.updateProjectionMatrix();
+        renderer.setSize(nw, nh);
+        drawAt(lastTimeSec);
+      });
+
       if (window.__HYPERDROID__) window.__HYPERDROID__.onSeek(drawAt);
       drawAt(0);
     }
@@ -414,7 +534,7 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
       indexHtml: '',
       styleCss: '',
       scriptJs: '',
-      variablesJson: JSON.stringify({ title: 'SHADER CORE 01' }, null, 2),
+      variablesJson: JSON.stringify({ title: 'KINETIC CORE 01' }, null, 2),
       aspectRatio: '16:9',
       fps: 30,
       durationSec: 10,
@@ -424,7 +544,7 @@ export const REGISTRY_BLOCKS: RegistryBlock[] = [
       motionBlur: { ...DEFAULT_MOTION_BLUR },
       mediaAliases: [],
       beatMarkers: [],
-      detectedLibraries: ['Three.js', 'WebGL / GLSL', 'CSS Backdrop Filter'],
+      detectedLibraries: ['Three.js', 'WebGL / GLSL'],
       sourceOrigin: 'template'
     }
   },

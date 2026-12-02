@@ -38,7 +38,7 @@ export const PromptGeneratorModal: React.FC = () => {
       return;
     }
     setCopied(true);
-    setStatusBanner({ kind: 'pass', text: 'Copied Universal AI Prompt to clipboard.' });
+    setStatusBanner({ kind: 'pass', text: 'Prompt AI Universal disalin ke clipboard.' });
     setTimeout(() => setCopied(false), 1800);
   }
 
@@ -54,17 +54,17 @@ export const PromptGeneratorModal: React.FC = () => {
       >
         <div className="panel-bar">
           <h2 id="prompt-modal-title" className="panel-heading">
-            Universal Prompt Generator
+            Generator Prompt AI Universal
           </h2>
-          <button type="button" className="btn" onClick={() => setOpen(false)}>
-            Close (Esc)
+          <button type="button" className="btn" style={{ minHeight: '44px' }} onClick={() => setOpen(false)}>
+            Tutup (Esc)
           </button>
         </div>
 
         <div className="modal-body">
           <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-muted)' }}>
-            Copy this specification into Gemini, Claude, ChatGPT, or Cursor. It includes your active aspect ratio,
-            target FPS/duration, mounted local media aliases, and offline library guarantees.
+            Salin spesifikasi ini ke Gemini, Claude, ChatGPT, atau Cursor agar rasio layar, target FPS/durasi,
+            alias media lokal, dan kontrak render offline langsung sinkron.
           </p>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
@@ -74,7 +74,7 @@ export const PromptGeneratorModal: React.FC = () => {
                 checked={transparentAmvMode}
                 onChange={(e) => setTransparentAmvMode(e.target.checked)}
               />
-              <span>Transparent AMV Overlay (Layer 0 BG)</span>
+              <span>Overlay Transparan AMV (Layer 0 BG)</span>
             </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minHeight: '44px' }}>
               <input
@@ -82,7 +82,7 @@ export const PromptGeneratorModal: React.FC = () => {
                 checked={includeVariablesSchema}
                 onChange={(e) => setIncludeVariablesSchema(e.target.checked)}
               />
-              <span>Request variables.json</span>
+              <span>Sertakan variables.json</span>
             </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minHeight: '44px' }}>
               <input
@@ -90,13 +90,13 @@ export const PromptGeneratorModal: React.FC = () => {
                 checked={includeBeatMarkers}
                 onChange={(e) => setIncludeBeatMarkers(e.target.checked)}
               />
-              <span>Include Beat Markers ({project.beatMarkers.length})</span>
+              <span>Sertakan Penanda Beat ({project.beatMarkers.length})</span>
             </label>
           </div>
 
           <div className="field-group">
             <label htmlFor="generated-prompt-area" className="field-label">
-              Generated Prompt
+              Hasil Prompt
             </label>
             <textarea
               id="generated-prompt-area"
@@ -109,11 +109,11 @@ export const PromptGeneratorModal: React.FC = () => {
         </div>
 
         <div className="modal-footer">
-          <button type="button" className="btn" onClick={() => setOpen(false)}>
-            Close
+          <button type="button" className="btn btn-cta" onClick={() => setOpen(false)}>
+            Tutup
           </button>
-          <button type="button" className="btn btn-primary" onClick={handleCopy}>
-            {copied ? 'Copied' : 'Copy AI Prompt'}
+          <button type="button" className="btn btn-primary btn-cta" onClick={handleCopy}>
+            {copied ? 'Tersalin' : 'Salin Prompt AI'}
           </button>
         </div>
       </div>

@@ -24,6 +24,71 @@ import {
   ZipIcon
 } from './Icons';
 
+function TemplateSchematicPreview({ blockId, category }: { blockId: string; category: string }) {
+  if (blockId === 'blk-glsl-three') {
+    return (
+      <svg viewBox="0 0 248 128" className="starter-thumb-schematic" aria-hidden="true">
+        <ellipse cx="124" cy="98" rx="46" ry="8" fill="none" stroke="#3c4a42" strokeWidth="1" />
+        <ellipse cx="124" cy="62" rx="42" ry="42" fill="none" stroke="#86948a" strokeWidth="2.2" />
+        <ellipse cx="124" cy="62" rx="34" ry="22" transform="rotate(-24 124 62)" fill="none" stroke="#4cd7f6" strokeWidth="1.8" />
+        <ellipse cx="124" cy="62" rx="22" ry="30" transform="rotate(28 124 62)" fill="none" stroke="#bbcabf" strokeWidth="1.4" />
+        <polygon points="124,44 139,55 134,74 114,74 109,55" fill="rgba(78,222,163,0.18)" stroke="#4edea3" strokeWidth="1.8" />
+        <circle cx="124" cy="62" r="5" fill="#4edea3" />
+      </svg>
+    );
+  }
+  switch (category) {
+    case 'Data':
+      return (
+        <svg viewBox="0 0 248 128" className="starter-thumb-schematic" aria-hidden="true">
+          <line x1="56" y1="92" x2="196" y2="92" stroke="#3c4a42" strokeWidth="1" />
+          <rect x="70" y="64" width="18" height="28" rx="2" fill="#242a32" stroke="#4cd7f6" strokeWidth="1.2" />
+          <rect x="98" y="48" width="18" height="44" rx="2" fill="#242a32" stroke="#4edea3" strokeWidth="1.4" />
+          <rect x="126" y="34" width="18" height="58" rx="2" fill="rgba(78,222,163,0.2)" stroke="#4edea3" strokeWidth="1.6" />
+          <rect x="154" y="54" width="18" height="38" rx="2" fill="#242a32" stroke="#4cd7f6" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'Captions':
+      return (
+        <svg viewBox="0 0 248 128" className="starter-thumb-schematic" aria-hidden="true">
+          <rect x="52" y="48" width="52" height="14" rx="3" fill="#242a32" />
+          <rect x="110" y="48" width="56" height="14" rx="3" fill="rgba(78,222,163,0.22)" stroke="#4edea3" strokeWidth="1.3" />
+          <rect x="74" y="70" width="98" height="14" rx="3" fill="#1a2027" stroke="#3c4a42" strokeWidth="1" />
+        </svg>
+      );
+    case 'Shaders':
+      return (
+        <svg viewBox="0 0 248 128" className="starter-thumb-schematic" aria-hidden="true">
+          <path d="M40 84 Q88 32 134 66 T214 48" fill="none" stroke="#4cd7f6" strokeWidth="2" />
+          <path d="M40 94 Q92 48 140 78 T214 62" fill="none" stroke="#4edea3" strokeWidth="1.6" opacity="0.85" />
+          <rect x="78" y="38" width="92" height="52" rx="4" fill="none" stroke="#3c4a42" strokeDasharray="3 3" />
+        </svg>
+      );
+    case 'Overlay':
+      return (
+        <svg viewBox="0 0 248 128" className="starter-thumb-schematic" aria-hidden="true">
+          <path d="M52 48 V36 H70 M196 48 V36 H178 M52 80 V92 H70 M196 80 V92 H178" fill="none" stroke="#4edea3" strokeWidth="2" />
+          <rect x="92" y="54" width="64" height="20" rx="3" fill="rgba(76,215,246,0.12)" stroke="#4cd7f6" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'CSS':
+      return (
+        <svg viewBox="0 0 248 128" className="starter-thumb-schematic" aria-hidden="true">
+          <rect x="96" y="36" width="56" height="56" rx="10" transform="rotate(15 124 64)" fill="none" stroke="#4edea3" strokeWidth="1.8" />
+          <circle cx="124" cy="64" r="14" fill="rgba(76,215,246,0.18)" stroke="#4cd7f6" strokeWidth="1.5" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 248 128" className="starter-thumb-schematic" aria-hidden="true">
+          <rect x="54" y="42" width="140" height="10" rx="2" fill="#dde3ed" opacity="0.22" />
+          <rect x="54" y="58" width="108" height="16" rx="2" fill="rgba(78,222,163,0.28)" stroke="#4edea3" strokeWidth="1.2" />
+          <line x1="54" y1="84" x2="128" y2="84" stroke="#4cd7f6" strokeWidth="2" />
+        </svg>
+      );
+  }
+}
+
 export const ProjectHubScreen: React.FC = () => {
   const projects = useStudioStore((s) => s.projects);
   const activeProject = useStudioStore(selectActiveProject);
@@ -342,11 +407,12 @@ export const ProjectHubScreen: React.FC = () => {
             {REGISTRY_BLOCKS.map((blk) => (
               <article key={blk.id} className="starter-card">
                 <div className="starter-thumb">
-                  <div className="row-between">
+                  <TemplateSchematicPreview blockId={blk.id} category={blk.category} />
+                  <div className="row-between starter-thumb-fg">
                     <span className="badge cyan">{blk.category}</span>
                     <span className="badge tabular">{blk.projectTemplate.fps} FPS</span>
                   </div>
-                  <div className="tabular" style={{ fontSize: '10px', color: 'var(--primary)' }}>
+                  <div className="tabular starter-thumb-fg" style={{ fontSize: '10px', color: 'var(--primary)', fontWeight: 700 }}>
                     {blk.projectTemplate.durationSec}s &bull; {blk.projectTemplate.aspectRatio}
                   </div>
                 </div>
@@ -359,7 +425,7 @@ export const ProjectHubScreen: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    className="btn"
+                    className="btn btn-cta"
                     style={{ width: '100%', marginTop: 'auto' }}
                     onClick={() => createFromTemplate(blk.id)}
                   >

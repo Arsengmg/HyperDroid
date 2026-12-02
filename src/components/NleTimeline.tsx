@@ -320,7 +320,7 @@ export const NleTimeline: React.FC = () => {
                       setCurrentTimeSec(bm.timeSec);
                     }
                   }}
-                  title={`${bm.label} (${bm.timeSec.toFixed(2)}s) — Shift+klik untuk hapus`}
+                  title={`${bm.label} (${bm.timeSec.toFixed(2)}s, Shift+klik untuk hapus)`}
                   style={{
                     position: 'absolute',
                     left: `${bm.timeSec * pxPerSec}px`,

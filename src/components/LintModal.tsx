@@ -29,40 +29,40 @@ export const LintModal: React.FC = () => {
       >
         <div className="panel-bar">
           <h2 id="lint-modal-title" className="panel-heading">
-            HyperFrames Contract Linter
+            Pemeriksa Kontrak Kode
           </h2>
-          <button type="button" className="btn" onClick={() => setOpen(false)}>
-            Close (Esc)
+          <button type="button" className="btn" style={{ minHeight: '44px' }} onClick={() => setOpen(false)}>
+            Tutup (Esc)
           </button>
         </div>
 
         <div className="modal-body">
           <div className="kv-grid">
             <div className="kv-cell">
-              <div className="kv-label">Errors</div>
+              <div className="kv-label">Error</div>
               <div className="kv-value tabular" style={{ color: 'var(--danger)' }}>
                 {findings.filter((f) => f.severity === 'error').length}
               </div>
             </div>
             <div className="kv-cell">
-              <div className="kv-label">Warnings</div>
+              <div className="kv-label">Peringatan</div>
               <div className="kv-value tabular" style={{ color: 'var(--warn)' }}>
                 {findings.filter((f) => f.severity === 'warn').length}
               </div>
             </div>
             <div className="kv-cell">
-              <div className="kv-label">Contract Status</div>
+              <div className="kv-label">Status Kontrak</div>
               <div className="kv-value" style={{ color: findings.length === 0 ? 'var(--accent)' : 'var(--text-0)' }}>
-                {findings.length === 0 ? 'CLEAN' : 'REVIEW'}
+                {findings.length === 0 ? 'BERSIH' : 'PERLU CEK'}
               </div>
             </div>
           </div>
 
           {findings.length === 0 ? (
             <div className="card-box">
-              <strong style={{ color: 'var(--accent)' }}>All HyperFrames contract checks passed</strong>
+              <strong style={{ color: 'var(--accent)' }}>Semua cek kontrak HyperFrames lolos</strong>
               <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-muted)' }}>
-                Composition has deterministic timeline hooks, bounded animations, and valid clip metadata.
+                Komposisi sudah memiliki hook timeline deterministik, animasi terukur, dan metadata klip yang valid.
               </p>
             </div>
           ) : (
@@ -73,23 +73,23 @@ export const LintModal: React.FC = () => {
                     {f.ruleId}: {f.title}
                   </strong>
                   <span className={`badge ${f.severity === 'error' ? 'error' : 'warn'}`}>
-                    {f.severity.toUpperCase()}
+                    {f.severity === 'error' ? 'ERROR' : 'PERINGATAN'}
                   </span>
                 </div>
                 <div style={{ fontSize: '12px', color: 'var(--text-2)' }}>{f.detail}</div>
-                <div style={{ fontSize: '11px', color: 'var(--accent)' }}>Fix: {f.fixHint}</div>
+                <div style={{ fontSize: '11px', color: 'var(--accent)' }}>Solusi: {f.fixHint}</div>
               </div>
             ))
           )}
         </div>
 
         <div className="modal-footer">
-          <button type="button" className="btn" onClick={() => setOpen(false)}>
-            Close
+          <button type="button" className="btn btn-cta" onClick={() => setOpen(false)}>
+            Tutup
           </button>
           {hasAutoFixable && (
-            <button type="button" className="btn btn-primary" onClick={applyAutoFixContract}>
-              Auto-Fix Contract Issues
+            <button type="button" className="btn btn-primary btn-cta" onClick={applyAutoFixContract}>
+              Perbaiki Otomatis
             </button>
           )}
         </div>
