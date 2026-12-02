@@ -1,0 +1,48 @@
+{
+  "name": "hyperdroid",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync:vendor": "node scripts/sync-vendor.mjs",
+    "dev": "npm run sync:vendor && vite",
+    "build": "npm run sync:vendor && tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "cap:sync": "npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/clipboard": "^7.0.1",
+    "@capacitor/core": "^7.4.0",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.9",
+    "@codemirror/lang-javascript": "^6.2.3",
+    "@codemirror/lang-json": "^6.0.1",
+    "@codemirror/theme-one-dark": "^6.1.2",
+    "@fontsource/ibm-plex-mono": "^5.2.5",
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "animejs": "^3.2.2",
+    "codemirror": "^6.0.1",
+    "gsap": "^3.12.7",
+    "jszip": "^3.10.1",
+    "lottie-web": "^5.12.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": "0.147.0",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/cli": "^7.4.0",
+    "@types/animejs": "^3.1.13",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@types/three": "^0.174.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.1"
+  }
+}
